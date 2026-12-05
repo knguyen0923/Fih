@@ -46,10 +46,36 @@
 // ============================================================================
 // Hardware bring-up test modes
 // ============================================================================
-// These two flags let you validate the hardware and network in isolated
-// stages before trusting the full record -> Gemini -> speak pipeline. Leave
-// both at 0 for normal day-to-day operation. See the README's "Build phases"
-// section for the full walkthrough of how to use each one.
+// These flags let you validate the hardware and network in isolated stages
+// before trusting the full record -> Gemini -> speak pipeline. Leave ALL of
+// them at 0 for normal day-to-day operation. Set only ONE to 1 at a time.
+// See the README's "Build phases" section for the full walkthrough.
+//
+// HOW TO RUN ANY OF THEM (from a terminal in the project folder, or VS Code's
+// terminal, with the board plugged in over USB):
+//   1. Set the flag below to 1.
+//   2. Flash it:            pio run -t upload
+//      (If the upload won't start, hold the board's BOOT button while it
+//       connects. If it picks the wrong port, add --upload-port <port>.)
+//   3. Watch Serial output: pio device monitor      (115200 baud)
+//   4. When done, set the flag back to 0 and flash again to restore the
+//      real firmware.
+//
+// QUICK REFERENCE
+//   MIC_LEVEL_TEST_MODE  Is the mic working? Clap/talk near it and watch the
+//                        meter in the serial monitor. "SILENT" = wiring/power
+//                        problem, "CLIPPING" = raise MIC_GAIN_SHIFT in
+//                        audio.cpp, barely moves = lower it.
+//   MIC_LED_TEST_MODE    Same question, no serial monitor: the LED blinks 3x
+//                        at boot, then lights when the mic hears a clap/voice.
+//   LOOPBACK_TEST_MODE   Mic + speaker together: press the button, talk,
+//                        release, and hear it played back. No WiFi needed.
+//   WIFI_TEXT_TEST_MODE  WiFi + API key: a Gemini text reply prints over
+//                        Serial at boot.
+//
+// Suggested order: MIC_LEVEL (or MIC_LED) -> LOOPBACK -> WIFI_TEXT.
+// (The automated `pio test -e esp32_test` suite also covers mic/speaker; see
+// TESTING.md.)
 
 // When 1: button press/release records audio and immediately plays it straight
 // back out the speaker — no WiFi, no Gemini calls at all. Use this first, with
@@ -63,3 +89,16 @@
 // after loopback works, to confirm WiFi + TLS + your API key are all correct
 // before testing the audio-in/audio-out round trip.
 #define WIFI_TEXT_TEST_MODE 0
+
+// When 1: on boot, prints a live mic level meter (RMS, peak, bar) over Serial
+// ~10 times/second and does nothing else -- no WiFi, Bluetooth or button.
+// Use it to check the mic works and to tune MIC_GAIN_SHIFT in audio.cpp:
+// speech should reach roughly half the bar without hitting CLIPPING.
+#define MIC_LEVEL_TEST_MODE 0
+
+// When 1: on boot, blinks the status LED 3 times, then lights it whenever the
+// mic hears a sound louder than a threshold (LED_PEAK_THRESHOLD in main.cpp)
+// and does nothing else -- no WiFi, Bluetooth, speaker or button. Needs no
+// serial monitor: clap near the mic and watch the LED. LED never lights = check
+// mic wiring/power, or lower the threshold; LED always on = threshold too low.
+#define MIC_LED_TEST_MODE 0

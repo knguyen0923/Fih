@@ -23,7 +23,7 @@
 // session (see the project's "non-goals" around not using the Live API).
 
 // POST audio to Gemini for a spoken-language reply.
-//   wavData / wavLen — the WAV-wrapped 16kHz/16-bit/mono recording (see
+//   wavData / wavLen — the WAV-wrapped 8kHz/16-bit/mono recording (see
 //                       audio.h's wavWrap()). The request body is built by
 //                       base64-encoding wavData on the fly in small chunks as
 //                       it's streamed to the socket, so no ~1.3x-larger

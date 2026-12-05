@@ -464,15 +464,15 @@ so only one large buffer remains:
 
 | Item | Size | Notes |
 |---|---|---|
-| Raw mic buffer (`MAX_RECORDING_SECONDS` @ 16kHz/16-bit/mono) | ~160 KB at the default 5s cap | `wavBuf`/`pcmBuf` in `main.cpp` — the only large buffer left, plain internal heap (`malloc()`), held for the device's whole uptime |
+| Raw mic buffer (`MAX_RECORDING_SECONDS` @ 8kHz/16-bit/mono) | ~96 KB at the default 6s cap | `wavBuf`/`pcmBuf` in `main.cpp` — the only large buffer left, plain internal heap (`malloc()`), held for the device's whole uptime |
 | Base64-encoded upload body | none held at once | Streamed a ~1KB-encoded-chunk at a time straight to the TLS socket (`Base64AudioBodyStream` in `gemini.cpp`) |
 | TLS session overhead (transient, per call) | ~40–50 KB | mbedTLS record buffers + session state, active only for the duration of each `understandSpeech()`/`synthesizeSpeech()` call — but see below, this now only runs while Bluetooth is fully stopped |
 | Decoded TTS reply audio | none held at once | Decoded and played a chunk at a time as the response streams in (`streamTtsResponse()` in `gemini.cpp`) |
 | Bluetooth Classic (A2DP) stack (transient, while active) | reportedly tens of KB of heap ([GitHub issue](https://github.com/pschatzmann/ESP32-A2DP/issues/64)) | Only active while Bluetooth is running — i.e. never at the same time as the TLS overhead above, by design (see [How Bluetooth and WiFi share one radio](#how-bluetooth-and-wifi-share-one-radio)) |
 | Bluetooth Classic (A2DP) stack — **flash**, not RAM | ~750 KB compiled in | Confirmed by build: this pushed total flash use from ~950KB to ~1.7MB, past the default ~1.3MB OTA partition — this project now uses `board_build.partitions = huge_app.csv` (~3MB app partition, no OTA) instead |
 
-`MAX_RECORDING_SECONDS` (in `pins.h`) is deliberately conservative — 5 seconds
-by default — because `wavBuf` is allocated once at boot and held permanently,
+`MAX_RECORDING_SECONDS` (in `pins.h`) is deliberately conservative — 6 seconds
+at 8kHz by default (a 160KB buffer failed the on-device memory test: the largest contiguous block is only ~110KB) — because `wavBuf` is allocated once at boot and held permanently,
 while TLS still needs its own ~40-50KB on top of that during every request.
 `main.cpp` logs `ESP.getFreeHeap()` at boot and after buffer allocation;
 compare those numbers against actual behavior on your board (does a long
@@ -503,7 +503,7 @@ because they can drift as Google's API evolves:
 - **Mic gain** (`MIC_GAIN_SHIFT` in `audio.cpp`) — a starting-point bit-shift
   for converting the mic's 32-bit I2S frames to 16-bit PCM. If Phase 1
   loopback sounds too quiet, decrease it; if it clips, increase it.
-- **`MAX_RECORDING_SECONDS`** (`pins.h`) — 5 seconds is a conservative
+- **`MAX_RECORDING_SECONDS`** (`pins.h`) — 6 seconds at 8kHz (~96KB) is a conservative
   starting point given this board's lack of PSRAM, not a measured value (no
   ESP32 was available to measure actual free heap in the environment this was
   built in). Watch the `ESP.getFreeHeap()` logs in `main.cpp` and adjust — see

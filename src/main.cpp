@@ -47,6 +47,7 @@
 #include "gemini.h"
 #include "bluetooth.h"
 #include "motor.h"
+#include "volume_core.h"
 
 enum State { IDLE, RECORDING, UPLOADING, PROCESSING, SYNTHESIZING, PLAYING, FATAL_ERROR };
 
@@ -60,7 +61,7 @@ static State state = IDLE;
 //
 // This is the *desired* size. malloc() needs one contiguous block, and on a
 // classic ESP32 the largest free block is typically only ~110KB even with
-// ~300KB free in total -- smaller than the default 5s cap's ~160KB -- so
+// ~300KB free in total -- so a buffer much past ~6s at 8kHz (~96KB) won't fit -- so
 // setup() shrinks maxPcmBytes to whatever actually fits (see there) rather
 // than halting at boot.
 static const size_t DESIRED_PCM_BYTES = (size_t)MAX_RECORDING_SECONDS * SAMPLE_RATE_CAPTURE * sizeof(int16_t);
@@ -342,6 +343,72 @@ static void processInteraction(size_t pcmLen) {
     state = IDLE;
 }
 
+#ifndef MIC_LEVEL_TEST_MODE
+#define MIC_LEVEL_TEST_MODE 0 // older config.h files predate this flag
+#endif
+
+#ifndef MIC_LED_TEST_MODE
+#define MIC_LED_TEST_MODE 0 // older config.h files predate this flag
+#endif
+
+#if MIC_LED_TEST_MODE
+// Lights the status LED while the mic hears a sound louder than a threshold,
+// so the mic can be checked with no serial monitor: clap and watch the LED.
+// Blinks 3 times at start so you know this mode is running. Never returns.
+static void micLedMonitor() {
+    static const int LED_PEAK_THRESHOLD = 3000; // ~9% of full scale; lower = more sensitive
+    static int16_t samples[400];                // 50ms at 8kHz mono
+    for (int i = 0; i < 3; i++) {
+        digitalWrite(PIN_LED, HIGH);
+        delay(150);
+        digitalWrite(PIN_LED, LOW);
+        delay(150);
+    }
+    Serial.println("MIC_LED_TEST_MODE: clap or talk near the mic; the LED lights when it hears you.");
+    while (true) {
+        size_t n = audioReadChunk((uint8_t*)samples, sizeof(samples)) / sizeof(int16_t);
+        int peak = 0;
+        for (size_t i = 0; i < n; i++) {
+            int a = samples[i] < 0 ? -(int)samples[i] : samples[i];
+            if (a > peak) peak = a;
+        }
+        digitalWrite(PIN_LED, peak > LED_PEAK_THRESHOLD ? HIGH : LOW);
+    }
+}
+#endif
+
+#if MIC_LEVEL_TEST_MODE
+// Live mic level meter: prints ~10 lines/second to Serial with an RMS number,
+// the peak sample, and a bar, so you can watch it jump when you clap or talk.
+// Never returns -- this mode only exists to answer "is the mic working, and
+// how hot is the signal relative to MIC_GAIN_SHIFT?" See config.h.example.
+static void micLevelMonitor() {
+    static int16_t samples[800]; // 100ms at 8kHz mono
+    Serial.println("MIC_LEVEL_TEST_MODE: clap or talk near the mic. Peak 32767 = clipping.");
+    while (true) {
+        size_t bytes = audioReadChunk((uint8_t*)samples, sizeof(samples));
+        size_t n = bytes / sizeof(int16_t);
+        if (n == 0) {
+            Serial.println("no samples from I2S -- check mic wiring/power");
+            delay(500);
+            continue;
+        }
+        int peak = 0;
+        for (size_t i = 0; i < n; i++) {
+            int a = samples[i] < 0 ? -(int)samples[i] : samples[i];
+            if (a > peak) peak = a;
+        }
+        uint8_t rms = computeVolumeLevel(samples, n); // 0-255, same scale the motors use
+        int bar = (peak * 40) / 32768;
+        char line[41];
+        for (int i = 0; i < 40; i++) line[i] = i < bar ? '#' : '.';
+        line[40] = 0;
+        Serial.printf("rms %3u  peak %5d  |%s|%s\n", rms, peak, line,
+                      peak >= 32767 ? " CLIPPING" : (peak == 0 ? " SILENT (stuck at 0?)" : ""));
+    }
+}
+#endif
+
 void setup() {
     Serial.begin(115200);
     delay(300); // give the serial monitor a moment to attach before the first prints
@@ -357,6 +424,12 @@ void setup() {
 
     audioInit();
     motorInit(); // configures PWM and leaves both motors at 0 speed
+#if MIC_LEVEL_TEST_MODE
+    micLevelMonitor(); // never returns
+#endif
+#if MIC_LED_TEST_MODE
+    micLedMonitor(); // never returns
+#endif
 
     // Plain internal-heap allocation -- this board (ESP32-WROOM-32D) has no
     // PSRAM, so unlike the original WROVER design there's no MALLOC_CAP_SPIRAM
@@ -476,7 +549,7 @@ void loop() {
 #endif
 
     size_t recorded = 0;
-    const size_t chunkBytes = 512; // ~16ms of audio per chunk at 16kHz/16-bit -- small enough for prompt release detection
+    const size_t chunkBytes = 512; // ~32ms of audio per chunk at 8kHz/16-bit -- small enough for prompt release detection
     while (readButtonPressed() && recorded + chunkBytes <= maxPcmBytes) {
         size_t got = audioReadChunk(pcmBuf + recorded, chunkBytes);
         if (got == 0) break; // I2S read error -- stop early rather than spin forever

@@ -16,7 +16,7 @@
 // Size, in bytes, of the WAV header wavWrap() prepends.
 constexpr size_t WAV_HEADER_SIZE = 44;
 
-// Prepends a 44-byte WAV header (describing 16kHz/16-bit/mono PCM — the
+// Prepends a 44-byte WAV header (describing 8kHz/16-bit/mono PCM — the
 // capture format used throughout this project) to raw PCM audio data, so
 // Gemini's API can identify the format from the file itself.
 //   pcm     — raw recorded samples (no header)

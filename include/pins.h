@@ -78,11 +78,12 @@
 
 // --- Audio format constants ---
 // Capture (mic -> Gemini) and playback (Gemini TTS -> speaker) intentionally
-// run at *different* sample rates. 16kHz is plenty for speech recognition and
-// keeps the recording buffer small; 24kHz is simply the fixed rate Gemini's
+// run at *different* sample rates. 8kHz (telephone quality) is enough for speech recognition and
+// halves the recording buffer vs 16kHz, trading some accuracy for a longer
+// recording in the same memory; 24kHz is simply the fixed rate Gemini's
 // TTS model returns audio at, so playback must match it exactly or the speech
 // will sound sped-up/slowed-down.
-#define SAMPLE_RATE_CAPTURE   16000  // Hz, mic -> Gemini (16-bit, mono)
+#define SAMPLE_RATE_CAPTURE   8000   // Hz, mic -> Gemini (16-bit, mono)
 #define SAMPLE_RATE_PLAYBACK  24000  // Hz, Gemini TTS -> speaker (16-bit, mono upmixed to stereo) — fixed by the API, don't change
 #define SAMPLE_RATE_BLUETOOTH 44100  // Hz, A2DP's fixed rate (16-bit, stereo) — not configurable, part of the Bluetooth audio spec
 
@@ -96,10 +97,12 @@
 //
 // This board (ESP32-WROOM-32D) has no PSRAM, so unlike a WROVER build, this
 // buffer has to fit in the same ~320KB of internal SRAM as the WiFi/TLS
-// stack. 5 seconds (~160KB, see main.cpp) is a conservative starting point,
-// not a precisely derived constant — same spirit as MIC_GAIN_SHIFT in
+// stack, and malloc() needs ONE contiguous block: the largest free block on
+// this board is only ~110KB even with ~300KB free in total (a 5s/~160KB buffer
+// failed the on-device memory test). 6 seconds at 8kHz (~96KB) fits with headroom; it
+// is still a starting point, not a precisely derived constant — same spirit as MIC_GAIN_SHIFT in
 // audio.cpp. Once real hardware is up, watch the ESP.getFreeHeap() logs in
 // main.cpp: if a recording-heavy run still leaves plenty of headroom, this
 // can go up; if understandSpeech()'s TLS handshake ever fails under memory
 // pressure right after a long recording, bring it back down.
-#define MAX_RECORDING_SECONDS 5
+#define MAX_RECORDING_SECONDS 6

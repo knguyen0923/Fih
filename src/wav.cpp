@@ -8,7 +8,7 @@ size_t wavWrap(const uint8_t* pcm, size_t pcmLen, uint8_t* out, size_t outCap) {
     // A WAV file is a "RIFF" container: a top-level RIFF chunk containing a
     // "WAVE" identifier, an "fmt " sub-chunk describing the audio format, and
     // a "data" sub-chunk holding the raw samples. All the fields below are
-    // exactly what's required to describe 16-bit/16kHz/mono PCM — nothing
+    // exactly what's required to describe 16-bit/8kHz/mono PCM — nothing
     // fancier is needed for what Gemini's audio-understanding endpoint expects.
     const uint32_t sampleRate = SAMPLE_RATE_CAPTURE;
     const uint16_t bitsPerSample = 16;

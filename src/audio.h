@@ -25,7 +25,7 @@
 // to share/reconfigure a single bus between directions.
 void audioInit();
 
-// Reads one chunk of 16-bit/16kHz/mono PCM samples from the mic into buf.
+// Reads one chunk of 16-bit/8kHz/mono PCM samples from the mic into buf.
 // chunkBytes must be even (whole 16-bit samples). Returns bytes actually written
 // to buf (may be less than chunkBytes on an I2S read error/timeout).
 size_t audioReadChunk(uint8_t* buf, size_t chunkBytes);

@@ -89,7 +89,7 @@ The motor test reads the PWM register; it doesn't prove the motor spins.
 - [ ] **Audio quality:** no pitch or speed artifacts; tune `MIC_GAIN_SHIFT` in `src/audio.cpp` if too quiet or clipping.
 - [ ] **Full flow:** press, speak, release, hear a clean Gemini reply (static or garbling points at the streaming code), and Bluetooth resumes. Repeat several times.
 - [ ] **Held button:** hold past the recording cap; the device answers once, then waits for release.
-- [ ] **Recording cap:** if the boot log prints "Recording cap reduced to ...", the full 5 seconds didn't fit in one heap block.
+- [ ] **Recording cap:** if the boot log prints "Recording cap reduced to ...", the full 6 seconds didn't fit in one heap block.
 
 ## Notes
 

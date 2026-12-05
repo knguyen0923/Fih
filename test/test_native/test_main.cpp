@@ -332,7 +332,7 @@ void test_wav_wrap_total_length(void) {
 
 // Checks every field in the 44-byte header lands at the exact byte offset a
 // WAV parser (or Gemini's API) expects, with the correct value for this
-// project's fixed capture format (16kHz/16-bit/mono, see pins.h).
+// project's fixed capture format (8kHz/16-bit/mono, see pins.h).
 void test_wav_wrap_header_fields(void) {
     uint8_t pcm[10] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
     uint8_t out[64];
@@ -362,7 +362,7 @@ void test_wav_wrap_header_fields(void) {
 
     uint32_t sampleRate;
     memcpy(&sampleRate, out + 24, 4);
-    TEST_ASSERT_EQUAL_UINT32(16000, sampleRate); // SAMPLE_RATE_CAPTURE in pins.h
+    TEST_ASSERT_EQUAL_UINT32(8000, sampleRate); // SAMPLE_RATE_CAPTURE in pins.h
 
     uint32_t byteRate;
     memcpy(&byteRate, out + 28, 4);

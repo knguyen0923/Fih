@@ -118,6 +118,17 @@ static bool shouldRetryGeminiRequest(int code, int attempt) {
     return false;
 }
 
+// Prints the first part of an error response's body (Gemini puts the real
+// reason there: bad model name, quota, invalid key, bad request shape) --
+// the bare HTTP status alone isn't enough to tell those apart. Must be called
+// before https.end(). Error bodies are small, so reading one into a String is
+// safe here. The body never contains the API key.
+static void logGeminiErrorBody(HTTPClient& https) {
+    String body = https.getString();
+    if (body.length() > 400) body = body.substring(0, 400) + "...";
+    Serial.printf("Gemini error body: %s\n", body.c_str());
+}
+
 static bool postJson(const String& url, const String& body, String& responseOut) {
     for (int attempt = 0; attempt < 2; attempt++) {
         WiFiClientSecure client;
@@ -130,6 +141,7 @@ static bool postJson(const String& url, const String& body, String& responseOut)
             https.end();
             return true;
         }
+        logGeminiErrorBody(https);
         https.end();
 
         if (!shouldRetryGeminiRequest(code, attempt)) return false;
@@ -249,6 +261,7 @@ static bool postStreamed(const String& url, Base64AudioBodyStream& body, String&
             https.end();
             return true;
         }
+        logGeminiErrorBody(https);
         https.end();
 
         if (!shouldRetryGeminiRequest(code, attempt)) return false;
@@ -273,7 +286,13 @@ static bool extractGeminiReplyText(const String& response, String& replyTextOut)
         return false;
     }
     const char* text = doc["candidates"][0]["content"]["parts"][0]["text"];
-    if (!text) return false;
+    if (!text) {
+        // HTTP 200 but no reply text: blocked by safety filters, cut off
+        // (finishReason MAX_TOKENS), or an unexpected shape. Log what came back.
+        String shown = response.length() > 400 ? response.substring(0, 400) + "..." : response;
+        Serial.printf("Gemini response had no reply text: %s\n", shown.c_str());
+        return false;
+    }
     replyTextOut = text;
     return true;
 }
