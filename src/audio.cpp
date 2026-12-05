@@ -159,6 +159,32 @@ size_t audioReadChunk(uint8_t* buf, size_t chunkBytes) {
     return samplesFilled * sizeof(int16_t);
 }
 
+void audioDebugPrintRaw() {
+    // Raw stereo words, straight from the driver, no shift/decimation.
+    int32_t raw[64];
+    size_t bytesRead = 0;
+    i2s_read(I2S_NUM_0, raw, sizeof(raw), &bytesRead, portMAX_DELAY);
+    size_t n = bytesRead / sizeof(int32_t);
+    int32_t mn[2] = {INT32_MAX, INT32_MAX}, mx[2] = {INT32_MIN, INT32_MIN};
+    size_t nonzero[2] = {0, 0};
+    for (size_t i = 0; i < n; i++) {
+        size_t slot = i & 1;
+        if (raw[i] < mn[slot]) mn[slot] = raw[i];
+        if (raw[i] > mx[slot]) mx[slot] = raw[i];
+        if (raw[i] != 0) nonzero[slot]++;
+    }
+    // Sample the SD pin directly. A working mic toggles it, so this should
+    // land somewhere between 0% and 100%; a steady 0% means nothing is
+    // arriving on this GPIO at all (wire, solder joint, or wrong pin).
+    const int probes = 2000;
+    int highs = 0;
+    for (int i = 0; i < probes; i++) highs += gpio_get_level((gpio_num_t)PIN_MIC_DATA);
+    Serial.printf("RAW words=%u | slot0 min %ld max %ld nonzero %u | slot1 min %ld max %ld nonzero %u | GPIO%d high %d%%\n",
+                  (unsigned)n, (long)mn[0], (long)mx[0], (unsigned)nonzero[0],
+                  (long)mn[1], (long)mx[1], (unsigned)nonzero[1],
+                  PIN_MIC_DATA, highs * 100 / probes);
+}
+
 void audioPlayFromBuffer(const uint8_t* pcm, size_t len) {
     size_t offset = 0;
     while (offset < len) {

@@ -418,7 +418,11 @@ static void micLedMonitor() {
 static void micLevelMonitor() {
     static int16_t samples[800]; // 100ms at 8kHz mono
     Serial.println("MIC_LEVEL_TEST_MODE: clap or talk near the mic. Peak 32767 = clipping.");
+    uint32_t lineCount = 0;
     while (true) {
+        // Every 10th line (~1/s), also dump raw I2S data and the SD pin's
+        // direct GPIO state -- see audioDebugPrintRaw().
+        if (lineCount++ % 10 == 0) audioDebugPrintRaw();
         size_t bytes = audioReadChunk((uint8_t*)samples, sizeof(samples));
         size_t n = bytes / sizeof(int16_t);
         if (n == 0) {

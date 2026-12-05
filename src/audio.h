@@ -30,6 +30,12 @@ void audioInit();
 // to buf (may be less than chunkBytes on an I2S read error/timeout).
 size_t audioReadChunk(uint8_t* buf, size_t chunkBytes);
 
+// Bring-up diagnostic (used by MIC_LEVEL_TEST_MODE): prints one Serial line
+// showing what the mic's I2S bus is actually delivering -- raw 32-bit words
+// per slot, before any shifting -- plus how often the SD pin reads HIGH when
+// sampled directly as a GPIO, independent of the I2S peripheral.
+void audioDebugPrintRaw();
+
 // Plays raw 16-bit stereo PCM straight out the amp, at whatever sample rate
 // I2S1 is currently configured for (see audioSetPlaybackRate()) -- this is
 // the format both Bluetooth audio (already stereo) and audioPlayMonoAsStereo()
