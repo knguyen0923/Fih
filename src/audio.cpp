@@ -15,6 +15,12 @@
 // it (attenuates the signal more).
 static constexpr int MIC_GAIN_SHIFT = 14;
 
+// Build flag (-DMIC_USE_RIGHT_CHANNEL=1) to read the mic's right I2S slot
+// instead of the left one. Default 0 matches L/R tied to GND.
+#ifndef MIC_USE_RIGHT_CHANNEL
+#define MIC_USE_RIGHT_CHANNEL 0
+#endif
+
 // Sets up I2S0 as a receive-only peripheral reading from the microphone.
 static void configureMicI2S() {
     i2s_config_t cfg = {
@@ -28,7 +34,12 @@ static void configureMicI2S() {
         // INMP441 breakouts are typically wired to output on the left channel
         // only (tied via their L/R pin); we only need one channel for mono
         // speech capture anyway.
+#if MIC_USE_RIGHT_CHANNEL
+        // Debug: for a mic whose L/R pin is on 3.3V (or floating) instead of GND.
+        .channel_format = I2S_CHANNEL_FMT_ONLY_RIGHT,
+#else
         .channel_format = I2S_CHANNEL_FMT_ONLY_LEFT,
+#endif
         .communication_format = I2S_COMM_FORMAT_STAND_I2S,
         .intr_alloc_flags = ESP_INTR_FLAG_LEVEL1,
         // DMA (Direct Memory Access) buffers let the I2S hardware fill memory
