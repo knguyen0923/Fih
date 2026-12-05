@@ -126,7 +126,9 @@
 // speakers each time it is pressed -- no WiFi, Bluetooth or mic. No tone =
 // check amp power and the BCLK/WS/DIN pins (4/18/16); no reaction at all =
 // check the button wiring (GPIO 17); a tone from one speaker only = check
-// that amp's wiring.
+// that amp's wiring. Each press plays for SPEAKER_TEST_TONE_MS (default 500 ms,
+// defined in main.cpp); for a long noise add -DSPEAKER_TEST_TONE_MS=10000 to
+// PLATFORMIO_BUILD_FLAGS (10 seconds) -- the button is ignored while it plays.
 #ifndef SPEAKER_BUTTON_TEST_MODE
 #define SPEAKER_BUTTON_TEST_MODE 0
 #endif

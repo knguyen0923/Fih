@@ -351,6 +351,12 @@ static void processInteraction(size_t pcmLen) {
 #define SPEAKER_BUTTON_TEST_MODE 0 // older config.h files predate this flag
 #endif
 
+// How long SPEAKER_BUTTON_TEST_MODE's tone plays per press, in milliseconds.
+// Override from the command line for a longer noise, e.g. -DSPEAKER_TEST_TONE_MS=10000
+#ifndef SPEAKER_TEST_TONE_MS
+#define SPEAKER_TEST_TONE_MS 500
+#endif
+
 #if SPEAKER_BUTTON_TEST_MODE
 // Plays one 440 Hz tone on both speakers each time the button is pressed.
 // Never returns. Waits for release before listening again, so holding the
@@ -363,7 +369,7 @@ static void speakerButtonMonitor() {
             if (digitalRead(PIN_BUTTON) == LOW) {
                 Serial.println("button pressed -> tone");
                 digitalWrite(PIN_LED, HIGH);
-                audioPlayTone(SAMPLE_RATE_PLAYBACK, 440, 500);
+                audioPlayTone(SAMPLE_RATE_PLAYBACK, 440, SPEAKER_TEST_TONE_MS);
                 digitalWrite(PIN_LED, LOW);
                 while (digitalRead(PIN_BUTTON) == LOW) delay(10); // wait for release
                 delay(30);
