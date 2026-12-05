@@ -132,3 +132,11 @@
 #ifndef SPEAKER_BUTTON_TEST_MODE
 #define SPEAKER_BUTTON_TEST_MODE 0
 #endif
+
+// When 1 (normal firmware only): after each recording, play it back through the
+// speakers BEFORE sending it to Gemini, so you can hear exactly what the mic
+// captured. Debug aid -- leave at 0 for normal use. Unlike LOOPBACK_TEST_MODE
+// this still runs the full WiFi/Gemini pipeline afterward.
+#ifndef PLAYBACK_RECORDING_DEBUG
+#define PLAYBACK_RECORDING_DEBUG 0
+#endif

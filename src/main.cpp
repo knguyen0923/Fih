@@ -624,6 +624,14 @@ void loop() {
     // was just captured, then switch back to being a Bluetooth speaker --
     // regardless of whether the interaction itself succeeded, so a failed
     // WiFi connect never leaves the device with neither radio usable.
+#if PLAYBACK_RECORDING_DEBUG
+    // Debug: let the user hear what was captured before it's uploaded.
+    // Bluetooth is only muted here (not stopped), so I2S1 is free to use.
+    Serial.println("Playing back recording (PLAYBACK_RECORDING_DEBUG)...");
+    audioSetPlaybackRate(SAMPLE_RATE_CAPTURE);
+    audioPlayMonoAsStereo(pcmBuf, recorded);
+    audioSetPlaybackRate(SAMPLE_RATE_BLUETOOTH);
+#endif
     if (enterVoiceMode()) {
         processInteraction(recorded);
     } else {

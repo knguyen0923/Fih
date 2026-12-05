@@ -333,6 +333,40 @@ pio run -t upload    # build + flash
 pio device monitor    # serial monitor (115200 baud)
 ```
 
+### Checking that the mic works
+
+Flash a one-off test build without editing any file, by overriding a flag
+for a single upload (PowerShell shown; on Mac/Linux use
+`PLATFORMIO_BUILD_FLAGS="..." pio run -t upload`):
+
+```powershell
+$env:PLATFORMIO_BUILD_FLAGS="-DMIC_LEVEL_TEST_MODE=1"; pio run -t upload
+pio device monitor
+```
+
+Clap or talk near the mic. A live level meter prints ~10 times a second:
+
+| Meter shows | Meaning |
+|---|---|
+| Bar moves with sound | Mic works — speech should reach about half the bar |
+| `SILENT` | Wiring/power problem — check `L/R` → GND, `VDD` → 3.3V, and the SCK/WS/SD pins |
+| `CLIPPING` | Too hot — raise `MIC_GAIN_SHIFT` in `audio.cpp` |
+| Barely moves | Too quiet — lower `MIC_GAIN_SHIFT` |
+
+No serial monitor handy? Use `-DMIC_LED_TEST_MODE=1` instead: the LED blinks 3x
+at boot, then lights when the mic hears a clap or voice.
+
+When done, restore the real firmware (the flag stays set for the whole
+PowerShell session until cleared):
+
+```powershell
+Remove-Item Env:PLATFORMIO_BUILD_FLAGS
+pio run -t upload
+```
+
+The other bring-up modes (`SPEAKER_BUTTON_TEST_MODE`, `LOOPBACK_TEST_MODE`,
+`WIFI_TEXT_TEST_MODE`) work the same way — see `include/config.h`.
+
 `platformio.ini` targets `board = esp32dev`, a generic WROOM-32D dev board
 profile, with `board_build.partitions = huge_app.csv` — the default
 partition table splits the 4MB flash into two ~1.3MB OTA app slots, and the
