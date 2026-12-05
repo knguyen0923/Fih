@@ -3,15 +3,16 @@
 A retrospective on building Fih: an ESP32-based push-to-talk voice
 assistant that's also a Bluetooth speaker with volume-reactive DC motors —
 one device, one radio, switching cleanly between two jobs. Built solo,
-2026-08-13 to 2026-09-16 (9 commits over 34 days), from empty repo through
-a full board swap (PSRAM → no-PSRAM mid-project) and six code review
-passes, to a clean build with no hardware bring-up yet.
+2026-08-13 to 2026-12-05 (30 commits), from an empty repo through a full
+board swap mid-project (PSRAM → no PSRAM), seven code review passes, a WiFi
+setup hotspot, and the start of hardware bring-up.
 
 ## What it does
 
 Press a button, talk, release, hear a Gemini-generated spoken reply — no
 wake word, no relay server, no persistent connection, just two sequential
-HTTPS calls to Gemini per interaction. The rest of the time it's an A2DP
+HTTPS calls to Gemini per interaction. WiFi details are entered from a phone
+through a "Fih-Setup" hotspot instead of being compiled in. The rest of the time it's an A2DP
 Bluetooth speaker: a phone streams music to two speakers, and two DC
 motors react to whatever's currently playing (Bluetooth music or a TTS
 reply) by speed.
@@ -31,7 +32,8 @@ of the device, not just once.
 | Audio I/O | Dual I2S (mic on I2S0, amp playback on I2S1) | Simultaneous capture and playback without one bus contending with the other |
 | Bluetooth | `ESP32-A2DP` (pschatzmann) | A2DP sink with a raw PCM callback, wired straight into the existing I2S playback path and the motor driver |
 | Cloud AI | Gemini (speech-to-text + text-to-speech, two sequential HTTPS calls) | No relay server or persistent connection needed — matches the "press, talk, release" interaction shape exactly |
-| Testing | Unity (PlatformIO's `native` environment), TDD-adjacent | Runs on desktop with zero hardware dependency, by construction — only possible because the codec/WAV/volume logic was deliberately split out of anything Arduino- or ESP-IDF-specific |
+| WiFi setup | Soft AP + `DNSServer` + `WebServer` captive portal, credentials in NVS (`Preferences`) | Sets WiFi from a phone without reflashing, using only libraries bundled with the Arduino core, so no new dependencies |
+| Testing | Unity: a `native` desktop suite (43 cases) + an on-device suite (22 cases) | The desktop suite has zero hardware dependency by design, which works only because the pure logic (`*_core`, `wav`) is kept separate from Arduino/ESP-IDF code. The on-device suite covers what can't be faked: I2S, PWM, radio switching, live Gemini calls |
 
 ## Architecture
 
@@ -63,9 +65,14 @@ Button press:
   exitVoiceMode(): motorStop() -> exit tone -> bluetoothStart() -> WiFi off
 ```
 
-Two pure-logic modules (`base64_core`, `volume_core`, `wav`) have zero
-Arduino/ESP-IDF dependency — that's what makes them the only things
-actually exercised by the `native` test environment.
+The pure-logic modules (`base64_core`, `volume_core`, `json_scan_core`,
+`pcm_align_core`, `wifi_creds_core`, `wav`) have zero Arduino/ESP-IDF
+dependency, so they're the only code the `native` test environment
+exercises.
+
+At boot, before any of the above, `setup()` can instead open the
+"Fih-Setup" WiFi hotspot (talk button held, or no WiFi configured). It
+always ends in a restart, so it never shares the radio with Bluetooth.
 
 ## What I actually learned, by area
 
@@ -132,6 +139,30 @@ function name or its documentation implied. A plausible-sounding library
 call is still worth reading before relying on it for something that runs
 once per interaction for the life of the device.
 
+### A new feature has to respect the old constraints
+
+The WiFi setup hotspot looked like a self-contained feature. But it is a
+third user of the one radio, and it needs heap on a board where a ~96KB
+recording buffer has to fit. Placement decided whether it was safe: it runs
+in `setup()` before Bluetooth starts and before the buffer is allocated, and
+always ends in `ESP.restart()`. That means it never has to coexist with
+anything. The same thinking set its failure mode: if nobody uses it for 5
+minutes, it restarts with a one-boot "skip" flag in RTC memory, which
+survives a software restart but not a power cycle. Without that, a board
+with no WiFi configured would loop between hotspot and restart and never
+work as a speaker.
+
+### Borrow the idea, not the code
+
+The hotspot was inspired by a comparable open-source ESP32 voice assistant
+(circuitsmiles/ai-chat-bot-v0.2). Its code is GPLv3, so it was kept in a
+gitignored `reference/` folder for comparison only, and the feature was
+written from scratch. Reading it side by side also surfaced bugs this
+project had already fixed: no debounce, no wall-clock limit on streamed
+playback, and (likely, though unconfirmed on hardware) display redraws long
+enough to drop audio from the I2S DMA buffer. That was a useful check that the earlier review passes had found
+real problems, not imagined ones.
+
 ### Working with an AI coding assistant deliberately
 
 - **Re-scope the review, don't just re-run it.** The same reviewer
@@ -146,30 +177,46 @@ once per interaction for the life of the device.
   never null — worth recording as verified-not-real rather than silently
   dropped, so a future pass doesn't have to re-investigate the same
   question from scratch.
+- **Run independent work in parallel, but keep the risky part.** For the
+  hotspot, the `main.cpp` integration and the docs went to parallel agents
+  with exact interface contracts, while the portal code itself stayed in
+  the main session. The cleanup pass used four parallel reviewers, each
+  with a single angle (reuse, simplification, efficiency, altitude). Their
+  findings overlapped very little, and the altitude reviewer caught a
+  layering problem (credential state leaking into `main.cpp`) that a bug
+  review wouldn't flag.
+- **Tests first, even for small modules.** `wifi_creds_core` started as a
+  header plus 8 failing tests and was implemented until they passed. The
+  later review still caught a test that cast an out-of-range enum value,
+  undefined behavior that passed by luck.
 - **Draw a hard line between reversible and not.** Local edits, tests,
   and builds happened freely; nothing here ever touched a production or
-  live environment. No real hardware exists to flash yet, which made this
-  boundary easy to hold — but the same rule (read anywhere, write only to
+  live environment. The same rule (read anywhere, write only to
   non-production) is the standing instruction this project was built
-  under regardless.
+  under.
 
 ## By the numbers
 
-- **9 commits**, empty repo to a clean, fully-reviewed build, over 34 days
-  (2026-08-13 to 2026-09-16) — including one full board-swap rework
-  (WROVER/PSRAM design → WROOM-32D/no-PSRAM reality) mid-project
-- **+4,212 / −877 lines** across the project's git history
-- **1,681 lines of firmware source** (`src/*.cpp`) plus a 457-line, 24-case
-  native Unity test suite — runnable on desktop with zero ESP32 hardware,
-  by construction (the only code it exercises has no Arduino/ESP-IDF
-  dependency)
+- **30 commits** from 2026-08-13 to 2026-12-05, including one full
+  board-swap rework mid-project (WROVER/PSRAM design → WROOM-32D/no-PSRAM
+  reality)
+- **+5,746 / −1,124 lines** committed, plus ~1,000 lines for the WiFi setup
+  hotspot (614 lines of new source, with tests and docs) not yet committed
+- **2,522 lines of firmware source** (`src/*.cpp`), a 43-case native Unity
+  suite that runs on desktop with no ESP32, and a 22-case on-device suite
+- **WiFi setup hotspot:** 3 new modules (`wifi_creds_core`, `wifi_creds`,
+  `wifi_portal`), written test-first (8 native tests), then a bug review
+  (7 fixes) and a 4-angle cleanup pass. Cost: +1.5% flash, +0.2% static RAM.
+  Moving the web/DNS server objects out of global scope won back ~680 bytes
+  on every normal boot.
 - **Test suite: 20 cases at initial hardware-targeted build → 24 cases**
   after the third review pass added regression coverage for the
   streaming-decoder state-corruption fix, a malformed-base64-tail case,
   `INT16_MIN` in the volume calc, and a corrected realistic max-recording-
   size roundtrip test — all 24 passing throughout every subsequent pass
-- **6 code review passes**, each scoped to avoid re-reporting the prior
-  passes' findings: found and fixed **1 most-severe + 3 high + 2 moderate
+- **6 code review passes on the core firmware** (a 7th covered the hotspot),
+  each scoped to avoid re-reporting the prior passes' findings: found and
+  fixed **1 most-severe + 3 high + 2 moderate
   + several minor/doc-only bugs**, plus one deliberately-left-partially-
   open race (documented, not silently dropped) and one duplication cleanup
   extracting 4 shared helper functions
@@ -179,10 +226,10 @@ once per interaction for the life of the device.
   to five prior review passes because each reasoned about whether the
   call achieved its immediate goal, not whether it was safe to call more
   than once
-- **Build footprint: RAM 18.5% / 327,680 bytes, Flash 54.6% → 54.7% /
-  3,145,728 bytes**, stable across every review pass from the first
-  hardware-targeted build onward (measured statically, before the
-  runtime recording buffer's own allocation)
+- **Build footprint: RAM 18.5% → 18.7% of 327,680 bytes, Flash 54.6% →
+  56.2% of 3,145,728 bytes** (measured statically, before the recording
+  buffer is allocated at runtime). Stable across all six core review
+  passes; the hotspot accounts for the latest increase.
 - **20s → tightened to a genuinely-enforceable 20s**: the TTS stream
   wall-clock timeout was added in pass three, then found in pass four to
   only be checked *between* read calls (not within one, so a single call
@@ -198,12 +245,15 @@ once per interaction for the life of the device.
 
 ## What's next
 
-Nothing in this codebase has run on real hardware yet — every finding
-above came from static review and a 24-case desktop test suite, not from
-an actual button press. The next real milestone is Build Phase 1 (audio
-loopback on real mic/amp hardware), which is also where the one
-genuinely-unresolved-in-review question gets answered: whether the I2S
-mic driver's `ONLY_LEFT` channel mode clocks one sample per cycle (the
-code's current assumption) or two with one stale — flagged by pass six as
-needing an actual listen-for-pitch-artifacts check, not another read of
-conflicting SDK header comments.
+Hardware bring-up has started, and the first real-hardware result was a
+reminder of what static review can't catch. The INMP441 mic read all
+zeros (`rms 0 peak 0`) with two different mics, after soldering, with 3.3V
+confirmed at VDD. In response, mic capture moved off the uncertain
+`ONLY_LEFT` mode (the open question from pass six) to reading both I2S
+slots with a pulldown on the data line, clocked at 16 kHz and decimated to
+8 kHz. Whether that fixes it isn't confirmed yet.
+
+Next: get the mic producing real audio (Build Phase 1, loopback), then
+work up through WiFi and Gemini to the full voice loop. The WiFi setup
+hotspot also still needs its first hardware test: the captive page popping
+up on iOS and Android, save → restart → connect, and the 5-minute timeout.

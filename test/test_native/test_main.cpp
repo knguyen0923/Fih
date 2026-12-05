@@ -21,6 +21,7 @@
 #include "test_pins.h"
 #include "json_scan_core.h"
 #include "pcm_align_core.h"
+#include "wifi_creds_core.h"
 
 void setUp(void) {}
 void tearDown(void) {}
@@ -537,6 +538,93 @@ void test_pcm_align_single_byte_then_empty(void) {
     TEST_ASSERT_TRUE(a.hasCarry);
 }
 
+// ----------------------------------------------------------------------------
+// wifi_creds_core
+// ----------------------------------------------------------------------------
+
+void test_wifi_creds_saved_wins_over_config(void) {
+    const char *ssid, *pass;
+    WifiCredsSource src = chooseWifiCreds("SavedNet", "savedpass1", "ConfigNet", "configpass", &ssid, &pass);
+    TEST_ASSERT_EQUAL_INT(WIFI_CREDS_SAVED, src);
+    TEST_ASSERT_EQUAL_STRING("SavedNet", ssid);
+    TEST_ASSERT_EQUAL_STRING("savedpass1", pass);
+}
+
+void test_wifi_creds_config_used_when_nothing_saved(void) {
+    const char *ssid, *pass;
+    WifiCredsSource src = chooseWifiCreds("", "", "ConfigNet", "configpass", &ssid, &pass);
+    TEST_ASSERT_EQUAL_INT(WIFI_CREDS_CONFIG, src);
+    TEST_ASSERT_EQUAL_STRING("ConfigNet", ssid);
+    TEST_ASSERT_EQUAL_STRING("configpass", pass);
+    // NULL saved values behave the same as empty ones.
+    src = chooseWifiCreds(NULL, NULL, "ConfigNet", "configpass", &ssid, &pass);
+    TEST_ASSERT_EQUAL_INT(WIFI_CREDS_CONFIG, src);
+    TEST_ASSERT_EQUAL_STRING("ConfigNet", ssid);
+}
+
+void test_wifi_creds_empty_config_is_none(void) {
+    const char *ssid = "x", *pass = "x";
+    WifiCredsSource src = chooseWifiCreds(NULL, NULL, "", "", &ssid, &pass);
+    TEST_ASSERT_EQUAL_INT(WIFI_CREDS_NONE, src);
+    TEST_ASSERT_EQUAL_STRING("", ssid);
+    TEST_ASSERT_EQUAL_STRING("", pass);
+    src = chooseWifiCreds(NULL, NULL, NULL, NULL, &ssid, &pass);
+    TEST_ASSERT_EQUAL_INT(WIFI_CREDS_NONE, src);
+    TEST_ASSERT_NOT_NULL(ssid);
+    TEST_ASSERT_NOT_NULL(pass);
+}
+
+void test_wifi_creds_saved_open_network_has_empty_password(void) {
+    const char *ssid, *pass;
+    WifiCredsSource src = chooseWifiCreds("CafeWifi", NULL, "ConfigNet", "configpass", &ssid, &pass);
+    TEST_ASSERT_EQUAL_INT(WIFI_CREDS_SAVED, src);
+    TEST_ASSERT_EQUAL_STRING("CafeWifi", ssid);
+    TEST_ASSERT_EQUAL_STRING("", pass);
+}
+
+void test_wifi_form_valid_inputs(void) {
+    TEST_ASSERT_EQUAL_INT(WIFI_FORM_OK, validateWifiForm("Home", "12345678"));             // min passphrase
+    TEST_ASSERT_EQUAL_INT(WIFI_FORM_OK, validateWifiForm("Home", ""));                     // open network
+    TEST_ASSERT_EQUAL_INT(WIFI_FORM_OK, validateWifiForm("Home", NULL));                   // open network
+    TEST_ASSERT_EQUAL_INT(WIFI_FORM_OK, validateWifiForm("12345678901234567890123456789012", "password")); // 32-byte SSID
+    char pass63[64]; memset(pass63, 'a', 63); pass63[63] = '\0';
+    TEST_ASSERT_EQUAL_INT(WIFI_FORM_OK, validateWifiForm("Home", pass63));                 // max passphrase
+    TEST_ASSERT_EQUAL_INT(WIFI_FORM_OK, validateWifiForm("Home",
+        "0123456789abcdefABCDEF0123456789abcdefABCDEF0123456789abcdef0123"));              // 64-hex raw key
+}
+
+void test_wifi_form_invalid_inputs(void) {
+    TEST_ASSERT_EQUAL_INT(WIFI_FORM_SSID_EMPTY, validateWifiForm("", "password"));
+    TEST_ASSERT_EQUAL_INT(WIFI_FORM_SSID_EMPTY, validateWifiForm(NULL, "password"));
+    TEST_ASSERT_EQUAL_INT(WIFI_FORM_SSID_TOO_LONG, validateWifiForm("123456789012345678901234567890123", "password"));
+    TEST_ASSERT_EQUAL_INT(WIFI_FORM_PASS_TOO_SHORT, validateWifiForm("Home", "1234567"));
+    TEST_ASSERT_EQUAL_INT(WIFI_FORM_PASS_TOO_SHORT, validateWifiForm("Home", "x"));
+    TEST_ASSERT_EQUAL_INT(WIFI_FORM_PASS_BAD_HEX_KEY, validateWifiForm("Home",
+        "0123456789abcdefABCDEF0123456789abcdefABCDEF0123456789abcdef012g"));
+    char pass65[66]; memset(pass65, 'a', 65); pass65[65] = '\0';
+    TEST_ASSERT_EQUAL_INT(WIFI_FORM_PASS_TOO_LONG, validateWifiForm("Home", pass65));
+}
+
+void test_wifi_form_error_messages_never_null(void) {
+    for (int e = WIFI_FORM_OK; e <= WIFI_FORM_PASS_BAD_HEX_KEY; e++) {
+        TEST_ASSERT_NOT_NULL(wifiFormErrorMessage((WifiFormError)e));
+    }
+    TEST_ASSERT_NOT_NULL(wifiFormErrorMessage((WifiFormError)(WIFI_FORM_PASS_BAD_HEX_KEY + 1)));
+}
+
+void test_wifi_portal_trigger_logic(void) {
+    // Normal boot with credentials: no portal.
+    TEST_ASSERT_FALSE(shouldOpenWifiPortal(false, true, false));
+    // Button held at boot: portal, even with credentials.
+    TEST_ASSERT_TRUE(shouldOpenWifiPortal(true, true, false));
+    // Nothing configured anywhere: portal opens on its own.
+    TEST_ASSERT_TRUE(shouldOpenWifiPortal(false, false, false));
+    // Previous boot's portal timed out: skip, whatever else is true.
+    TEST_ASSERT_FALSE(shouldOpenWifiPortal(false, false, true));
+    TEST_ASSERT_FALSE(shouldOpenWifiPortal(true, false, true));
+    TEST_ASSERT_FALSE(shouldOpenWifiPortal(true, true, true));
+}
+
 int main(int argc, char** argv) {
     UNITY_BEGIN();
     RUN_TEST(test_json_scan_compact);
@@ -577,6 +665,15 @@ int main(int argc, char** argv) {
     RUN_TEST(test_wav_wrap_zero_length_payload);
     RUN_TEST(test_wav_wrap_realistic_max_size);
     RUN_TEST(test_wav_wrap_output_buffer_too_small);
+
+    RUN_TEST(test_wifi_creds_saved_wins_over_config);
+    RUN_TEST(test_wifi_creds_config_used_when_nothing_saved);
+    RUN_TEST(test_wifi_creds_empty_config_is_none);
+    RUN_TEST(test_wifi_creds_saved_open_network_has_empty_password);
+    RUN_TEST(test_wifi_form_valid_inputs);
+    RUN_TEST(test_wifi_form_invalid_inputs);
+    RUN_TEST(test_wifi_form_error_messages_never_null);
+    RUN_TEST(test_wifi_portal_trigger_logic);
 
     return UNITY_END();
 }

@@ -38,6 +38,15 @@
 // streams the TTS reply and plays each decoded chunk as it arrives (see
 // playTtsChunk() below) rather than decoding the whole reply first -- this
 // board has no PSRAM to hold a whole reply's worth of audio in at once.
+//
+// WiFi credentials no longer have to be compiled in. At boot, setup() works
+// out which network to use (wifiCredsLoad() in wifi_creds.h: credentials
+// saved to flash by the setup hotspot win, then config.h's WIFI_SSID/
+// WIFI_PASSWORD). Holding the talk button while powering on -- or booting
+// with no usable credentials at all -- opens a "Fih-Setup" WiFi hotspot with
+// a captive-portal page instead, where a phone can pick a network and type
+// its password (see wifi_portal.h). The hotspot always ends in a restart, so
+// normal boot below never has to share the radio or the heap with it.
 
 #include <Arduino.h>
 #include <WiFi.h>
@@ -48,6 +57,8 @@
 #include "bluetooth.h"
 #include "motor.h"
 #include "volume_core.h"
+#include "wifi_creds.h"
+#include "wifi_portal.h"
 
 enum State { IDLE, RECORDING, UPLOADING, PROCESSING, SYNTHESIZING, PLAYING, FATAL_ERROR };
 
@@ -131,6 +142,26 @@ static void waitForButtonRelease() {
     lastDebounceChange = millis();
 }
 
+// True if the talk button is held down continuously for ~0.5s, checked once
+// at boot to decide whether to open the WiFi setup hotspot (see
+// wifi_portal.h). Returns immediately (no delay at all) if it isn't held
+// right now, so a normal boot pays nothing for this check. The 0.5s hold
+// requirement filters out a bounce or a brief accidental touch while
+// plugging the board in. Reads the pin directly rather than through
+// readButtonPressed(): that's a stateful debouncer meant to be polled from
+// loop(), not a one-shot check.
+#if !LOOPBACK_TEST_MODE // the only caller is setup()'s hotspot check, skipped in loopback mode
+static bool buttonHeldAtBoot() {
+    const unsigned long HOLD_MS = 500;
+    unsigned long start = millis();
+    while (millis() - start < HOLD_MS) {
+        if (digitalRead(PIN_BUTTON) != LOW) return false; // active-low: LOW = pressed
+        delay(10);
+    }
+    return true;
+}
+#endif
+
 // --- Status LED ---
 // Gives a simple visual indicator of what the device is doing, without
 // needing a display. Patterns:
@@ -188,9 +219,13 @@ static void flashError() {
 // calling WiFi.begin() a second time on top of an attempt already in
 // progress -- doing that can restart the handshake from scratch on this
 // core, silently undoing whatever time was meant to be saved.
+//
+// Joins whichever network wifiCredsLoad() picked at boot (saved by the setup
+// hotspot, or config.h's WIFI_SSID/WIFI_PASSWORD as a fallback -- see
+// wifi_creds.h), so credentials entered from a phone take effect without
+// reflashing.
 static void beginWiFiConnect() {
-    WiFi.mode(WIFI_STA);
-    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    wifiCredsBeginStation();
 }
 
 // Blocks until the connection kicked off by beginWiFiConnect() completes,
@@ -471,6 +506,30 @@ void setup() {
     speakerButtonMonitor(); // never returns
 #endif
 
+#if !LOOPBACK_TEST_MODE
+    // Work out which WiFi network to use, then decide whether to open the
+    // "Fih-Setup" hotspot instead of booting normally (button held at power
+    // on, or no usable credentials anywhere -- see wifiPortalShouldRun()).
+    //
+    // Placement matters here, on two counts:
+    //   - Before the wavBuf allocation just below (~96KB at the current
+    //     MAX_RECORDING_SECONDS/SAMPLE_RATE_CAPTURE). The hotspot brings
+    //     up the full WiFi stack (soft-AP + DNS + web server), which needs a
+    //     sizable chunk of heap of its own. wifiPortalRun() never returns --
+    //     it always ESP.restart()s -- so the recording buffer then gets
+    //     allocated on a clean, unfragmented heap on the next boot instead
+    //     of competing with the hotspot for it now.
+    //   - Before bluetoothStart() (further down). The ESP32's one radio is
+    //     shared between WiFi and Bluetooth Classic (see enterVoiceMode()),
+    //     so the hotspot must never overlap Bluetooth -- running it before
+    //     Bluetooth has ever started guarantees that by construction.
+    // Loopback mode skips all of this, since that mode uses no radio at all.
+    WifiCredsSource credsSrc = wifiCredsLoad(); // also logs where they came from
+    if (wifiPortalShouldRun(buttonHeldAtBoot(), credsSrc != WIFI_CREDS_NONE)) {
+        wifiPortalRun(); // never returns -- always restarts the device
+    }
+#endif
+
     // Plain internal-heap allocation -- this board (ESP32-WROOM-32D) has no
     // PSRAM, so unlike the original WROVER design there's no MALLOC_CAP_SPIRAM
     // capability to request. wavBuf is the only large buffer left in this
@@ -519,7 +578,8 @@ void setup() {
     // in isolation) and fire a trivial text query, printing whatever comes
     // back.
     if (!connectWiFi()) {
-        Serial.println("WIFI_TEXT_TEST_MODE: WiFi connect failed -- check WIFI_SSID/WIFI_PASSWORD in config.h");
+        Serial.println("WIFI_TEXT_TEST_MODE: WiFi connect failed -- check WIFI_SSID/WIFI_PASSWORD in config.h, "
+                       "or hold the button while powering on to set WiFi via the Fih-Setup hotspot");
     } else {
         String reply;
         if (textOnlyQuery("Say hello in five words or fewer.", reply)) {
@@ -566,6 +626,26 @@ void loop() {
     // path this mode never set up (bluetoothStop() would be tearing down a
     // Bluetooth stack that was never initialized).
     return;
+#endif
+
+#if !LOOPBACK_TEST_MODE
+    // No WiFi network configured anywhere (nothing saved by the hotspot, and
+    // config.h's values are empty/placeholders) -- a voice interaction can't
+    // possibly succeed, so refuse it up front with an error flash instead.
+    //
+    // This has to come *before* the RECORDING setup below, not after: going
+    // ahead would record, tear Bluetooth fully down in enterVoiceMode(), wait
+    // out the whole 15s WiFi-connect timeout for a connection that can't
+    // happen, and only then fail -- a long, silent, music-killing dead end on
+    // every press. It also must not be moved to anywhere between
+    // bluetoothMute() and its matching bluetoothUnmute()/exitVoiceMode(),
+    // since returning there would leave the speaker muted indefinitely.
+    if (!wifiCredsConfigured()) {
+        Serial.println("No WiFi configured -- hold the button while powering on to open the Fih-Setup hotspot");
+        flashError();
+        waitForButtonRelease(); // one error flash per press, not a repeating one while held
+        return;
+    }
 #endif
 
     // --- Button just pressed: record until it's released ---

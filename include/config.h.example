@@ -14,8 +14,21 @@
 
 // --- WiFi credentials ---
 // Only 2.4GHz WiFi networks work — the ESP32's radio doesn't support 5GHz.
-#define WIFI_SSID     "your-wifi-ssid"
-#define WIFI_PASSWORD "your-wifi-password"
+// Optional: leave WIFI_SSID empty and set WiFi from your phone instead, via
+// the setup hotspot below (it opens on its own when no WiFi is configured).
+// A network saved there wins over these.
+#define WIFI_SSID     ""
+#define WIFI_PASSWORD ""
+
+// --- WiFi setup hotspot ---
+// Password for the "Fih-Setup" hotspot that opens when you hold the talk
+// button while powering on (or on its own, if no WiFi is configured) -- see
+// src/wifi_portal.h. Lets you set the WiFi network above from your phone
+// instead of editing this file; a network saved that way takes priority
+// over WIFI_SSID/WIFI_PASSWORD. 8-63 characters (WPA2's limits, checked at
+// compile time). Change it from this default (also used if this line is
+// missing).
+#define WIFI_SETUP_AP_PASSWORD "fihsetup"
 
 // --- Gemini API key ---
 // Get one free at https://aistudio.google.com/apikey

@@ -20,6 +20,7 @@
 #include "bluetooth.h"
 #include "gemini.h"
 #include "wav.h"
+#include "wifi_creds.h"
 
 // motor.cpp's LEDC channels (static there; mirrored here for ledcRead()).
 static const int MOTOR_A_CH = 0;
@@ -196,15 +197,17 @@ void test_bluetooth_mute_unmute_do_not_crash(void) {
 
 static bool wifiUp() {
     bluetoothStop();  // one radio: BT must be down before WiFi
-    WiFi.mode(WIFI_STA);
-    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    // Same credential lookup + connect as the real firmware (saved-by-hotspot
+    // first, then config.h) -- see wifi_creds.h.
+    wifiCredsLoad();
+    wifiCredsBeginStation();
     unsigned long start = millis();
     while (WiFi.status() != WL_CONNECTED && millis() - start < 15000) delay(100);
     return WiFi.status() == WL_CONNECTED;
 }
 
 void test_wifi_connects(void) {
-    TEST_ASSERT_TRUE_MESSAGE(wifiUp(), "WiFi did not connect in 15s -- check SSID/password in config.h");
+    TEST_ASSERT_TRUE_MESSAGE(wifiUp(), "WiFi did not connect in 15s -- check SSID/password (saved via the setup hotspot, or in config.h)");
 }
 
 void test_gemini_text_query(void) {

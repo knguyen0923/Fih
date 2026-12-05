@@ -34,6 +34,7 @@ Bluetooth speaker is the one genuinely complex piece — see
 - [Hardware](#hardware)
 - [Project layout](#project-layout)
 - [Setup](#setup)
+- [WiFi setup hotspot](#wifi-setup-hotspot)
 - [Build / upload / monitor](#build--upload--monitor)
 - [Unit tests](#unit-tests)
 - [Build phases (hardware bring-up)](#build-phases-hardware-bring-up)
@@ -138,22 +139,33 @@ of mic capture:
 
 - **Idle = Bluetooth speaker.** `bluetoothStart()` (`src/bluetooth.cpp`) is
   the default state coming out of `setup()`.
+- **The one exception: the WiFi setup hotspot.** It also uses WiFi, but it
+  only ever runs at boot, inside `setup()`, *before* `bluetoothStart()` is
+  called, and it always ends by restarting the board — so it can never
+  overlap with Bluetooth either. See [WiFi setup hotspot](#wifi-setup-hotspot).
 - **Button press → mute immediately, don't stop yet.** `bluetoothMute()` and
   `motorStop()` are cheap flag flips (`src/bluetooth.cpp`/`src/motor.cpp`),
   not a real teardown — they run *before* mic capture starts specifically so
   capture can begin with zero delay. The actual Bluetooth teardown
-  (`a2dp_sink.end(true)`, confirmed by reading the library's source to take
-  real time) happens only *after* recording finishes, in `enterVoiceMode()`
+  (`a2dp_sink.end(false)` + `btStop()`, confirmed by reading the library's
+  source to take real time) happens only *after* recording finishes, in `enterVoiceMode()`
   — doing it before/during recording would delay `audioReadChunk()` by that
   same amount, silently losing the start of whatever the user says (I2S0's
   DMA buffer only holds ~64ms of audio). Muting first also keeps any
   currently-playing Bluetooth music from bleeding into the mic while the
   user talks.
 - **Button release → the real switch.** `enterVoiceMode()` calls
-  `bluetoothStop()` (`a2dp_sink.end(true)` — confirmed by reading the
-  library's source that the default, `end()`/`end(false)`, does *not*
-  actually release the controller, which would defeat the point), starts
-  connecting to WiFi, and waits (with a 15-second timeout — see below) before
+  `bluetoothStop()`, which calls `a2dp_sink.end(false)` followed by the
+  Arduino core's `btStop()`. `end(false)` alone doesn't release the
+  Bluetooth controller (which would defeat the point), so `btStop()` then
+  disables and deinitializes it, freeing the radio for WiFi. It
+  deliberately doesn't use `end(true)`: reading the library's source showed
+  that `end(true)` also releases the controller's memory and sets a flag
+  nothing ever clears, so `start()` refuses to run again. Bluetooth would
+  have died permanently after the first voice interaction. `btStop()` stops
+  short of that memory release, so the next `bluetoothStart()` can bring
+  the controller back up. `enterVoiceMode()` then starts connecting to
+  WiFi, and waits (with a 15-second timeout — see below) before
   reconfiguring I2S1 for the Gemini reply.
 - **After the interaction (or if the button tap was too brief to record
   anything), Bluetooth resumes.** `exitVoiceMode()` tears WiFi back down and
@@ -205,8 +217,8 @@ above found genuinely unreliable, not just slow.
 | 2x I2S audio amp + speaker | 2x MAX98357A breakout + small 4Ω speakers — true stereo (see [Wiring](#wiring)), used for both Bluetooth music and Gemini TTS replies (mono, upmixed to stereo) |
 | Dual H-bridge DC motor driver + 2 DC motors | e.g. an L298N-style dual-channel driver. Volume-reactive — see [How it works](#how-it-works) |
 | Separate 5V (or similar) power supply for the motors | The H-bridge's motor-supply rail must **not** come from the ESP32's own 3.3V/5V rail |
-| Momentary pushbutton | Push-to-talk trigger |
-| Status LED | Idle / recording / thinking / speaking / error indicator |
+| Momentary pushbutton | Push-to-talk trigger. Also: hold it while powering on to open the [WiFi setup hotspot](#wifi-setup-hotspot) |
+| Status LED | Idle / recording / thinking / speaking / error indicator, plus a double-blink while the WiFi setup hotspot is open |
 
 Bluetooth pairing needs no additional hardware — it uses the ESP32's own
 built-in radio (see [How Bluetooth and WiFi share one radio](#how-bluetooth-and-wifi-share-one-radio)).
@@ -277,10 +289,11 @@ Fih/
 │                                a host-machine unit test environment (native).
 │                                Uses huge_app.csv partitioning -- the Bluetooth
 │                                stack doesn't fit in the default OTA-sized partition.
-├── .gitignore                  Keeps include/config.h (secrets) out of version control
+├── .gitignore                  Keeps include/config.h (secrets) and local-only files out of version control
 ├── include/
 │   ├── pins.h                   GPIO map + audio-format constants
-│   └── config.h.example         Template for WiFi/API-key secrets — copy to config.h
+│   └── config.h.example         Template for API key, setup-hotspot password, and optional
+│                                  fallback WiFi credentials — copy to config.h
 ├── src/
 │   ├── main.cpp                  State machine: button, recording, LED, Bluetooth/WiFi
 │   │                               radio switching, orchestration
@@ -296,12 +309,24 @@ Fih/
 │   │                               pure, unit-tested
 │   ├── volume_core.h / .cpp       RMS loudness calculation for the motors — pure,
 │   │                               unit-tested
-│   └── wav.h / wav.cpp            WAV header construction — pure, unit-tested
+│   ├── json_scan_core.h / .cpp    Finds a JSON string field in the streamed TTS reply —
+│   │                               pure, unit-tested
+│   ├── pcm_align_core.h / .cpp    Keeps streamed PCM chunks sample-aligned — pure,
+│   │                               unit-tested
+│   ├── wav.h / wav.cpp            WAV header construction — pure, unit-tested
+│   ├── wifi_creds_core.h / .cpp   WiFi credential priority (flash vs. config.h), setup-form
+│   │                               validation, "open the hotspot?" decision — pure,
+│   │                               unit-tested
+│   ├── wifi_creds.h / .cpp        Loads/saves WiFi credentials in flash (NVS, via
+│   │                               Preferences) (hardware-dependent)
+│   └── wifi_portal.h / .cpp       The "Fih-Setup" WiFi setup hotspot: access point, captive-
+│                                   portal DNS, web form, idle timeout (hardware-dependent)
 └── test/
-    └── test_native/test_main.cpp  Unity tests for base64_core + volume_core + wav
+    ├── test_native/test_main.cpp  Unity tests for the pure *_core files, wav, and pins.h
+    └── test_device/test_main.cpp  On-device tests (see On-device tests below)
 ```
 
-`base64_core`/`volume_core`/`wav` have zero Arduino/ESP-IDF dependency — that's
+The `*_core` files and `wav` have zero Arduino/ESP-IDF dependency — that's
 what makes it possible to unit-test them on a plain desktop machine, with no
 ESP32 attached.
 
@@ -317,10 +342,98 @@ cp include/config.h.example include/config.h
 ```
 
 Edit `include/config.h` with:
-- your WiFi SSID/password (2.4GHz only — the ESP32 doesn't support 5GHz)
-- a Gemini API key from https://aistudio.google.com/apikey
+- a Gemini API key from https://aistudio.google.com/apikey (required — this
+  can only be set here, not from the setup hotspot)
+- `WIFI_SETUP_AP_PASSWORD` — the password for the "Fih-Setup" WiFi hotspot
+  you'll use to give the board your WiFi details from a phone (see
+  [WiFi setup hotspot](#wifi-setup-hotspot)). It must be 8–63 characters (the
+  build fails with an error otherwise). The example file ships with
+  `"fihsetup"`, which is also used if the line is missing — **change it**, since anyone nearby who knows the default
+  could join the hotspot while it's open and point your device at their own
+  network.
+- *(optional)* `WIFI_SSID`/`WIFI_PASSWORD` — your WiFi network (2.4GHz only —
+  the ESP32 doesn't support 5GHz). You don't have to fill these in any more:
+  you can set WiFi from your phone with the setup hotspot instead, and WiFi
+  saved that way takes priority over these. They're now just a compiled-in
+  fallback, used only if nothing has been saved from the hotspot. Leave `WIFI_SSID`
+  empty (the example's default) to mean "not set" — with nothing saved and nothing here, the hotspot opens on its own at
+  boot.
 
 `config.h` is listed in `.gitignore` and will never be committed.
+
+## WiFi setup hotspot
+
+Fih can create its own temporary WiFi network ("hotspot") with a small web
+page where you type in your home WiFi's name and password from your phone —
+no need to edit `config.h` and reflash just to change networks. This is the
+same "captive portal" trick hotel and airport WiFi use to pop up a sign-in
+page.
+
+**Step by step:**
+
+1. **Open the hotspot.** Hold the talk button down while powering Fih on,
+   and keep holding it until the status LED starts double-blinking (a second
+   or so -- the check only starts once the board has finished booting). (If no WiFi is
+   configured anywhere yet — nothing saved and `WIFI_SSID` in `config.h` empty
+   — it opens by itself on every
+   power-up, no button needed.) The status LED **double-blinks** while the
+   hotspot is open.
+2. **Join it from your phone.** In your phone's WiFi settings, connect to the
+   network named **`Fih-Setup`**. Its password is whatever you set as
+   `WIFI_SETUP_AP_PASSWORD` in `config.h`.
+3. **The setup page should pop up on its own.** If it doesn't (some phones
+   are slower about this, or show a "sign in to network" notification you
+   have to tap instead), open a browser and go to **http://192.168.4.1**.
+4. **Fill in the form.** Enter your home network's name and password (tick
+   "show password" to check for typos), then tap Save. The page checks what
+   you typed before saving and shows an error if something's off:
+   - network name: 1–32 bytes (the WiFi standard's limit)
+   - password: empty (for an open network with no password), 8–63
+     characters, or a 64-digit hex key
+5. **Fih saves and restarts.** The network details are stored in the ESP32's
+   flash, and the board restarts as a normal Bluetooth speaker. The next time
+   you press the talk button and ask something, it uses the new network.
+   Your phone will drop off `Fih-Setup` and go back to its usual WiFi.
+
+**Good to know:**
+
+- **Saved settings stick.** They're kept in the ESP32's built-in key-value
+  storage (NVS, via the Arduino `Preferences` library, namespace `fih_wifi`),
+  which survives power cycles *and* reflashing new firmware — only a full
+  flash erase clears them. To change networks later, just repeat the steps
+  above; the new details replace the old ones.
+- **Which WiFi wins:** details saved from the hotspot always take priority
+  over `WIFI_SSID`/`WIFI_PASSWORD` in `config.h`. Those are only used if
+  nothing has been saved.
+- **It gives up after 5 minutes.** If nobody loads the setup page for 5
+  minutes, Fih restarts as a normal Bluetooth speaker instead of waiting
+  forever. That restart sets a one-time "skip the hotspot" flag (kept in RTC
+  memory, so it only lasts for that one restart), so even a board with no
+  WiFi configured comes up usable as a speaker rather than reopening the
+  hotspot in a loop. The next power-up after that behaves normally again.
+- **No WiFi configured + talk button pressed:** if you press the talk button
+  while no WiFi is configured anywhere, Fih doesn't record — the LED does an
+  error flash and the serial monitor prints a hint to hold the button at
+  boot to set up WiFi.
+- **Only WiFi is set here.** The Gemini API key still lives in `config.h`
+  only (a deliberate choice — it stays out of a web form entirely).
+- **Not in `LOOPBACK_TEST_MODE`** — that mode uses no radio at all, so the
+  hotspot never opens in it.
+- **Why it never conflicts with Bluetooth or memory:** the hotspot runs only
+  inside `setup()`, before Bluetooth starts and before the recording buffer
+  is allocated, and it always finishes by restarting the board. So it never
+  shares the radio with Bluetooth (see
+  [How Bluetooth and WiFi share one radio](#how-bluetooth-and-wifi-share-one-radio)),
+  and its web server's memory use can't leave the heap fragmented for the
+  recording buffer (see [Memory budget](#memory-budget)).
+- The code is in `src/wifi_portal.cpp` (hotspot, DNS redirect, web page,
+  timeout), `src/wifi_creds.cpp` (flash load/save), and
+  `src/wifi_creds_core.cpp` (the pure, unit-tested decision/validation
+  logic). It's **not yet tested on real hardware**.
+- Credit: this feature was inspired by the WiFi setup flow in
+  [circuitsmiles/ai-chat-bot-v0.2](https://github.com/circuitsmiles/ai-chat-bot-v0.2)
+  (GPLv3). It was written from scratch for this project — none of that
+  project's code was copied.
 
 ## Build / upload / monitor
 
@@ -396,6 +509,7 @@ machine, no ESP32 required:
 - **`wav`** — the 44-byte WAV header builder
 - **`json_scan_core`** — finds a JSON string field in the streaming TTS reply, tolerating Gemini's pretty-printed whitespace
 - **`pcm_align_core`** — keeps streamed PCM chunks sample-aligned (no odd byte counts reaching playback)
+- **`wifi_creds_core`** — which WiFi credentials win (saved in flash vs. `config.h`, empty treated as "not set"), the setup hotspot's form validation, and the "open the hotspot at boot?" decision
 - **`pins.h`** — no GPIO assigned to two signals, and all pins valid for the ESP32
 
 Run them with:
@@ -411,13 +525,16 @@ time, uneven 7-byte chunks, and a ~470KB buffer split into TLS-read-sized
 ~512-byte pieces — the same shapes `synthesizeSpeech()` actually feeds it in
 `gemini.cpp`), the volume calculation against known cases (silence, full-scale,
 half-scale, empty input), and every field in the WAV header at its exact byte
-offset. All 35 cases pass as of the last run.
+offset, plus the WiFi credential priority rules, every setup-form validation
+rule (SSID length, password length, 64-hex-digit keys), and the open-the-
+hotspot decision. All 43 test cases pass.
 
-`platformio.ini`'s `[env:native]` environment only compiles `base64_core.cpp`,
-`volume_core.cpp`, and `wav.cpp` for this — `audio.cpp`, `bluetooth.cpp`,
-`motor.cpp`, `gemini.cpp`, and `main.cpp` all depend on Arduino/ESP-IDF
-headers that don't exist on a desktop target, so they're excluded from the
-test build (see the `build_src_filter` comment there). Plain `pio run` /
+`platformio.ini`'s `[env:native]` environment only compiles the
+hardware-independent files for this (the `*_core.cpp` files and `wav.cpp`) —
+`audio.cpp`, `bluetooth.cpp`, `motor.cpp`, `gemini.cpp`, `wifi_creds.cpp`,
+`wifi_portal.cpp`, and `main.cpp` all depend on Arduino/ESP-IDF headers that
+don't exist on a desktop target, so they're excluded from the test build (see
+the `build_src_filter` there). Plain `pio run` /
 `pio run -t upload` still only ever targets the real `esp32` environment —
 `default_envs = esp32` keeps the native/test environment from being
 accidentally built or flashed.
@@ -440,7 +557,8 @@ stages rather than debugging the whole pipeline at once:
    through the speaker — no WiFi, no Gemini calls at all. Confirms mic, amp,
    and wiring before adding any cloud dependency.
 2. **WiFi + basic HTTPS.** Set `LOOPBACK_TEST_MODE` back to `0` and
-   `WIFI_TEXT_TEST_MODE 1`. On boot, the device connects to WiFi and fires one
+   `WIFI_TEXT_TEST_MODE 1` (with WiFi configured — see [Setup](#setup)). On
+   boot, the device connects to WiFi and fires one
    hardcoded text-only Gemini call, printing the reply to Serial. Confirms
    WiFi, TLS, and the API key work in isolation.
 3. **Audio → text.** Both flags back to `0`. Press/release now runs the real
@@ -534,6 +652,12 @@ before every such call (rather than merely idle) is what keeps its heap use
 out of this same budget — if that teardown were ever relaxed to a "pause"
 instead, this budget would need re-checking against both costs at once.
 
+The [WiFi setup hotspot](#wifi-setup-hotspot) (access point + DNS + web
+server) stays out of this budget the same way: it runs in `setup()` *before*
+the recording buffer is allocated and always ends in a restart, so none of
+its allocations are ever live alongside `wavBuf`, and it can't leave the heap
+fragmented for it.
+
 ## Things to spot-check once you have hardware
 
 These are treated as configurable assumptions, not hardcoded facts, precisely
@@ -613,6 +737,15 @@ because they can drift as Google's API evolves:
 - Google's free tier allows using submitted prompts for model training/review
   (unlike the paid tier) — worth being a deliberate choice since this device
   records your voice.
+- WiFi details saved from the [setup hotspot](#wifi-setup-hotspot) are
+  stored in **plain text** in the ESP32's flash (NVS). That's the same
+  exposure as compiling them into `config.h` — anyone with physical access
+  and a USB cable can read either — and fine for a personal device.
+- The setup hotspot is WPA2-protected with `WIFI_SETUP_AP_PASSWORD`, and only
+  opens when you hold the button at power-up (or when no WiFi is configured
+  at all), closing again after saving or 5 idle minutes. Change the
+  example's default `"fihsetup"` password — while the hotspot is open,
+  anyone who knows it could join and save their own network to the device.
 - Bluetooth pairing uses the `ESP32-A2DP` library's default settings, which
   (unverified — see [spot-check list](#things-to-spot-check-once-you-have-hardware))
   likely means no PIN/passkey ("Just Works" pairing) — any nearby phone could
@@ -627,7 +760,7 @@ because they can drift as Google's API evolves:
 | Device halts at boot printing "Failed to allocate recording buffer" | `wavBuf` didn't fit in free heap — lower `MAX_RECORDING_SECONDS` in `pins.h` |
 | Loopback recording is silent or very quiet | Check mic wiring against the pin table; try lowering `MIC_GAIN_SHIFT` in `audio.cpp` |
 | Loopback recording clips/distorts | Raise `MIC_GAIN_SHIFT` in `audio.cpp` |
-| `WIFI_TEXT_TEST_MODE` never connects | Wrong SSID/password in `config.h`, or a 5GHz-only network (unsupported) |
+| `WIFI_TEXT_TEST_MODE` never connects | Wrong SSID/password (saved via the setup hotspot, or in `config.h` — saved ones win), or a 5GHz-only network (unsupported) |
 | Gemini calls fail with HTTP 4xx | Check `GEMINI_API_KEY` and that `GEMINI_TEXT_MODEL`/`GEMINI_TTS_MODEL` are still valid model names |
 | Gemini calls fail with HTTP 429 repeatedly | Free-tier rate limit — widen `RETRY_DELAY_MS` in `gemini.cpp` or reduce request frequency |
 | TTS playback sounds wrong (pitch/speed) | Confirm the logged `mimeType` from `synthesizeSpeech()` really is 24kHz — `SAMPLE_RATE_PLAYBACK` in `pins.h` must match |
@@ -638,7 +771,14 @@ because they can drift as Google's API evolves:
 | Bluetooth music is mono, silent on one speaker, or channels are swapped | Check each MAX98357A board's channel-select (`SD`/`GAIN`) pin wiring against its own datasheet — see [Wiring](#wiring) |
 | Motors don't respond, or respond backwards from what you'd expect | Check `PIN_MOTOR_A/B_IN1/IN2` wiring against the pin table, and that the H-bridge's motor-supply rail is actually powered (separately from the ESP32) |
 | Voice interaction feels sluggish to start after a button press | Expected, by design — see [How Bluetooth and WiFi share one radio](#how-bluetooth-and-wifi-share-one-radio) for the tradeoff being made and why |
-| Phone can't find/pair with the device | Confirm `bluetoothStart()` actually ran (i.e. `LOOPBACK_TEST_MODE`/`WIFI_TEXT_TEST_MODE` are both `0`) and that a voice interaction isn't currently in progress (Bluetooth is intentionally off during one) |
+| Phone can't find/pair with the device | Confirm `bluetoothStart()` actually ran (i.e. `LOOPBACK_TEST_MODE`/`WIFI_TEXT_TEST_MODE` are both `0`), that a voice interaction isn't currently in progress (Bluetooth is intentionally off during one), and that the WiFi setup hotspot isn't open (LED double-blinking — Bluetooth doesn't start until it closes) |
+| Can't see the `Fih-Setup` network on your phone | The talk button has to be held *while powering on*, until the LED starts double-blinking — pressing it after boot is a normal talk press. Check the LED is double-blinking; if it isn't, the hotspot didn't open. Also note it closes by itself after 5 minutes with no page loaded |
+| Joined `Fih-Setup` but no setup page popped up | Open a browser and go to http://192.168.4.1. Some phones show a "sign in to network" notification instead of opening the page directly |
+| Can't join `Fih-Setup` (wrong password) | Its password is `WIFI_SETUP_AP_PASSWORD` in `config.h` (the example default is `"fihsetup"`), not your home WiFi password |
+| Setup page shows an error when saving | It's telling you what to fix: network name must be 1–32 bytes; password must be empty (open network), 8–63 characters, or a 64-digit hex key |
+| LED error-flashes on a talk-button press and Serial says no WiFi is configured | Nothing saved from the setup hotspot and `WIFI_SSID` in `config.h` is empty — hold the button at power-on to open the hotspot and set WiFi |
+| Saved the wrong WiFi password (voice questions fail with a WiFi connect error) | Hold the talk button at power-on to reopen the setup hotspot and save the correct details — the new ones replace the old |
+| Board came up as a speaker without the hotspot, even though no WiFi is configured | Expected once after a 5-minute hotspot timeout (one-boot skip flag). Power-cycle to get the hotspot back |
 
 ## Testing checklist
 
@@ -670,6 +810,17 @@ because they can drift as Google's API evolves:
       the phone noticing on its own)
 - [ ] The enter/exit tone cues are actually audible and pleasant at real
       speaker volume, not jarring or too quiet to notice
+- [ ] Holding the talk button at power-on opens the `Fih-Setup` hotspot
+      (LED double-blinks); a normal power-on without the button doesn't
+- [ ] With nothing saved and `WIFI_SSID` empty, the hotspot opens
+      on its own at power-on
+- [ ] The setup page pops up automatically after joining `Fih-Setup`, on both
+      iOS and Android (and http://192.168.4.1 works if it doesn't)
+- [ ] Saving valid details restarts the board as a Bluetooth speaker, and the
+      next voice question connects using the new network; invalid input shows
+      an error instead of saving
+- [ ] Leaving the hotspot untouched for 5 minutes restarts the board as a
+      working Bluetooth speaker, not back into the hotspot
 
 ## Future upgrades (not in v1 scope)
 

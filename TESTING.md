@@ -20,7 +20,7 @@ Power the H-bridge motor supply separately, not from the ESP32's rail.
 ## Setup
 
 1. Install [PlatformIO](https://platformio.org/).
-2. Copy `include/config.h.example` to `include/config.h` and fill in your WiFi SSID, WiFi password and a [Gemini API key](https://aistudio.google.com/apikey). The file is gitignored.
+2. Copy `include/config.h.example` to `include/config.h` and fill in a [Gemini API key](https://aistudio.google.com/apikey) and change `WIFI_SETUP_AP_PASSWORD`. WiFi SSID/password are optional there: you can instead hold the talk button while powering on and set WiFi from your phone via the `Fih-Setup` hotspot (see the README's "WiFi setup hotspot" section). The file is gitignored.
 3. `platformio.ini` pins `espressif32@6.9.0` (Arduino core 2.0.17). Unpinned, installs pull core 3.x, which breaks the build (`'WiFiClient' was not declared`, `ledcSetup` removed). If you see those errors, delete `.pio` and rebuild.
 
 ## Flashing the firmware (no tests)
@@ -38,7 +38,7 @@ The first uploads the real firmware (the default `esp32` environment); the secon
 pio test -e native
 ```
 
-35 tests of the pure logic:
+43 tests of the pure logic:
 
 | Module | Checks |
 |---|---|
@@ -47,6 +47,7 @@ pio test -e native
 | `volume_core` | RMS loudness for silence, full-scale, half-scale, empty input |
 | `json_scan_core` | Finds `data` and `mimeType` in Gemini's TTS reply: compact and pretty-printed JSON, whitespace around the colon, missing key, truncated input, non-string values |
 | `pcm_align_core` | Streamed PCM always comes out as whole 16-bit samples; any split reproduces the original stream |
+| `wifi_creds_core` | Saved-in-flash WiFi credentials win over `config.h`; empty `WIFI_SSID` in `config.h` counts as unset; setup-form validation (SSID length, password length, 64-hex keys); when the setup hotspot opens at boot |
 | `pins.h` | No GPIO assigned twice; no flash pins (6–11) or out-of-range pins |
 
 The pin tests check the file, not your physical wiring.
