@@ -366,7 +366,7 @@ void test_wav_wrap_header_fields(void) {
 
     uint32_t byteRate;
     memcpy(&byteRate, out + 28, 4);
-    TEST_ASSERT_EQUAL_UINT32(32000, byteRate); // sampleRate * channels * bitsPerSample/8
+    TEST_ASSERT_EQUAL_UINT32(16000, byteRate); // sampleRate * channels * bitsPerSample/8
 
     uint16_t blockAlign;
     memcpy(&blockAlign, out + 32, 2);

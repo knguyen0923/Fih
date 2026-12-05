@@ -347,6 +347,33 @@ static void processInteraction(size_t pcmLen) {
 #define MIC_LEVEL_TEST_MODE 0 // older config.h files predate this flag
 #endif
 
+#ifndef SPEAKER_BUTTON_TEST_MODE
+#define SPEAKER_BUTTON_TEST_MODE 0 // older config.h files predate this flag
+#endif
+
+#if SPEAKER_BUTTON_TEST_MODE
+// Plays one 440 Hz tone on both speakers each time the button is pressed.
+// Never returns. Waits for release before listening again, so holding the
+// button gives one tone, not a stream of them.
+static void speakerButtonMonitor() {
+    Serial.println("SPEAKER_BUTTON_TEST_MODE: press the button to play a tone.");
+    while (true) {
+        if (digitalRead(PIN_BUTTON) == LOW) {
+            delay(30); // debounce
+            if (digitalRead(PIN_BUTTON) == LOW) {
+                Serial.println("button pressed -> tone");
+                digitalWrite(PIN_LED, HIGH);
+                audioPlayTone(SAMPLE_RATE_PLAYBACK, 440, 500);
+                digitalWrite(PIN_LED, LOW);
+                while (digitalRead(PIN_BUTTON) == LOW) delay(10); // wait for release
+                delay(30);
+            }
+        }
+        delay(5);
+    }
+}
+#endif
+
 #ifndef MIC_LED_TEST_MODE
 #define MIC_LED_TEST_MODE 0 // older config.h files predate this flag
 #endif
@@ -429,6 +456,9 @@ void setup() {
 #endif
 #if MIC_LED_TEST_MODE
     micLedMonitor(); // never returns
+#endif
+#if SPEAKER_BUTTON_TEST_MODE
+    speakerButtonMonitor(); // never returns
 #endif
 
     // Plain internal-heap allocation -- this board (ESP32-WROOM-32D) has no

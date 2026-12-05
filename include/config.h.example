@@ -61,6 +61,14 @@
 //   4. When done, set the flag back to 0 and flash again to restore the
 //      real firmware.
 //
+// OR, WITHOUT EDITING THIS FILE: override a flag for one upload from the
+// command line (Mac/Linux; the plain `pio run -t upload` afterward restores
+// the real firmware, since nothing in this file changed):
+//   PLATFORMIO_BUILD_FLAGS="-DSPEAKER_BUTTON_TEST_MODE=1" pio run -t upload
+// Windows PowerShell:
+//   $env:PLATFORMIO_BUILD_FLAGS="-DSPEAKER_BUTTON_TEST_MODE=1"; pio run -t upload
+//   Remove-Item Env:PLATFORMIO_BUILD_FLAGS      (so later builds are normal)
+//
 // QUICK REFERENCE
 //   MIC_LEVEL_TEST_MODE  Is the mic working? Clap/talk near it and watch the
 //                        meter in the serial monitor. "SILENT" = wiring/power
@@ -68,12 +76,15 @@
 //                        audio.cpp, barely moves = lower it.
 //   MIC_LED_TEST_MODE    Same question, no serial monitor: the LED blinks 3x
 //                        at boot, then lights when the mic hears a clap/voice.
+//   SPEAKER_BUTTON_TEST_MODE
+//                        Do the speakers work? Each button press plays one
+//                        tone. Also confirms the button is wired.
 //   LOOPBACK_TEST_MODE   Mic + speaker together: press the button, talk,
 //                        release, and hear it played back. No WiFi needed.
 //   WIFI_TEXT_TEST_MODE  WiFi + API key: a Gemini text reply prints over
 //                        Serial at boot.
 //
-// Suggested order: MIC_LEVEL (or MIC_LED) -> LOOPBACK -> WIFI_TEXT.
+// Suggested order: MIC_LEVEL (or MIC_LED) -> SPEAKER_BUTTON -> LOOPBACK -> WIFI_TEXT.
 // (The automated `pio test -e esp32_test` suite also covers mic/speaker; see
 // TESTING.md.)
 
@@ -81,24 +92,41 @@
 // back out the speaker — no WiFi, no Gemini calls at all. Use this first, with
 // no WiFi network even required, to confirm the mic and amp are wired
 // correctly and sound reasonable before adding any cloud dependency.
+#ifndef LOOPBACK_TEST_MODE
 #define LOOPBACK_TEST_MODE 0
+#endif
 
 // When 1: on every boot, the device connects to WiFi and immediately fires one
 // hardcoded text-only Gemini request, printing the reply over Serial — the
 // audio pipeline (mic/button/speaker) isn't touched at all. Use this second,
 // after loopback works, to confirm WiFi + TLS + your API key are all correct
 // before testing the audio-in/audio-out round trip.
+#ifndef WIFI_TEXT_TEST_MODE
 #define WIFI_TEXT_TEST_MODE 0
+#endif
 
 // When 1: on boot, prints a live mic level meter (RMS, peak, bar) over Serial
 // ~10 times/second and does nothing else -- no WiFi, Bluetooth or button.
 // Use it to check the mic works and to tune MIC_GAIN_SHIFT in audio.cpp:
 // speech should reach roughly half the bar without hitting CLIPPING.
+#ifndef MIC_LEVEL_TEST_MODE
 #define MIC_LEVEL_TEST_MODE 0
+#endif
 
 // When 1: on boot, blinks the status LED 3 times, then lights it whenever the
 // mic hears a sound louder than a threshold (LED_PEAK_THRESHOLD in main.cpp)
 // and does nothing else -- no WiFi, Bluetooth, speaker or button. Needs no
 // serial monitor: clap near the mic and watch the LED. LED never lights = check
 // mic wiring/power, or lower the threshold; LED always on = threshold too low.
+#ifndef MIC_LED_TEST_MODE
 #define MIC_LED_TEST_MODE 0
+#endif
+
+// When 1: on boot, waits for the button and plays one 440 Hz tone on both
+// speakers each time it is pressed -- no WiFi, Bluetooth or mic. No tone =
+// check amp power and the BCLK/WS/DIN pins (4/18/16); no reaction at all =
+// check the button wiring (GPIO 17); a tone from one speaker only = check
+// that amp's wiring.
+#ifndef SPEAKER_BUTTON_TEST_MODE
+#define SPEAKER_BUTTON_TEST_MODE 0
+#endif
