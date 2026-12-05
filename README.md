@@ -201,7 +201,7 @@ above found genuinely unreliable, not just slow.
 | Component | Notes |
 |---|---|
 | **ESP32 dev board — WROOM-32D** | No PSRAM required — see above. `platformio.ini` targets `board = esp32dev`, a generic profile that fits this module. |
-| I2S MEMS microphone | e.g. INMP441 |
+| I2S MEMS microphone | INMP441 breakout (AITRIP 5-pack) — see [Wiring](#wiring) for its pin hookup, including the `L/R` strap |
 | 2x I2S audio amp + speaker | 2x MAX98357A breakout + small 4Ω speakers — true stereo (see [Wiring](#wiring)), used for both Bluetooth music and Gemini TTS replies (mono, upmixed to stereo) |
 | Dual H-bridge DC motor driver + 2 DC motors | e.g. an L298N-style dual-channel driver. Volume-reactive — see [How it works](#how-it-works) |
 | Separate 5V (or similar) power supply for the motors | The H-bridge's motor-supply rail must **not** come from the ESP32's own 3.3V/5V rail |
@@ -237,6 +237,22 @@ at the same time (push-to-talk is strictly sequential), so there's no need for
 full-duplex bus-sharing logic. Pins were chosen to avoid strapping pins (0, 2,
 5, 12, 15 — GPIO2 is the one intentional exception, safe to use as an LED pin
 post-boot) and the module's internal SPI flash pins (6–11).
+
+**Microphone (INMP441):** the breakout has 6 pins — wire them as follows.
+
+| INMP441 pin | Connect to | Notes |
+|---|---|---|
+| `VDD` | ESP32 **3.3V** | Not 5V |
+| `GND` | ESP32 GND | |
+| `SCK` | GPIO19 | Bit clock |
+| `WS` | GPIO21 | Word select / LRCLK |
+| `SD` | GPIO22 | Data out from the mic |
+| `L/R` | **GND** | Selects the left slot, which is what `I2S_CHANNEL_FMT_ONLY_LEFT` in `audio.cpp` reads. Tied to 3.3V it would sit in the right slot and record silence. Don't leave it floating. |
+
+The INMP441's valid sample-rate range is roughly 7.8–50 kHz, so the 8 kHz
+capture rate sits at the very bottom of it; if 8 kHz gives odd artifacts, try
+16 kHz as a test before suspecting wiring. Keep the mic's wires short and away
+from the motor/H-bridge wiring, since PWM noise couples into it easily.
 
 **Both amp boards share the same 3 I2S1 pins** — that's how I2S stereo works
 (one bus, L and R samples time-multiplexed on the same DATA line). Each
