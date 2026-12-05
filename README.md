@@ -247,11 +247,12 @@ post-boot) and the module's internal SPI flash pins (6–11).
 | `SCK` | GPIO19 | Bit clock |
 | `WS` | GPIO21 | Word select / LRCLK |
 | `SD` | GPIO22 | Data out from the mic |
-| `L/R` | **GND** | Selects the left slot, which is what `I2S_CHANNEL_FMT_ONLY_LEFT` in `audio.cpp` reads. Tied to 3.3V it would sit in the right slot and record silence. Don't leave it floating. |
+| `L/R` | **GND** | Picks which I2S slot the mic talks in. The firmware reads both slots, so 3.3V would also work, but tie it to one or the other — don't leave it floating. |
 
-The INMP441's valid sample-rate range is roughly 7.8–50 kHz, so the 8 kHz
-capture rate sits at the very bottom of it; if 8 kHz gives odd artifacts, try
-16 kHz as a test before suspecting wiring. Keep the mic's wires short and away
+The INMP441's valid sample-rate range is roughly 7.8–50 kHz (bit clock
+≥ 0.5 MHz), so the firmware clocks the mic at 16 kHz and decimates to the
+8 kHz capture rate in software, rather than running the mic at the very
+bottom of its range. Keep the mic's wires short and away
 from the motor/H-bridge wiring, since PWM noise couples into it easily.
 
 **Both amp boards share the same 3 I2S1 pins** — that's how I2S stereo works

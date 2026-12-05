@@ -15,11 +15,14 @@
 // it (attenuates the signal more).
 static constexpr int MIC_GAIN_SHIFT = 14;
 
-// Build flag (-DMIC_USE_RIGHT_CHANNEL=1) to read the mic's right I2S slot
-// instead of the left one. Default 0 matches L/R tied to GND.
-#ifndef MIC_USE_RIGHT_CHANNEL
-#define MIC_USE_RIGHT_CHANNEL 0
-#endif
+// The mic is clocked at twice the capture rate and decimated 2:1 in
+// audioReadChunk(). At 8 kHz the INMP441's bit clock (64 x 8 kHz = 512 kHz)
+// sits right at its 0.5 MHz datasheet minimum -- below that the mic sleeps
+// and outputs nothing. 16 kHz (1.024 MHz) is mid-range and the rate most
+// INMP441 examples use. Everything downstream (WAV header, Gemini upload,
+// loopback playback) still sees SAMPLE_RATE_CAPTURE.
+static constexpr uint32_t MIC_OVERSAMPLE = 2;
+static constexpr uint32_t MIC_I2S_RATE = SAMPLE_RATE_CAPTURE * MIC_OVERSAMPLE;
 
 // Sets up I2S0 as a receive-only peripheral reading from the microphone.
 static void configureMicI2S() {
@@ -27,26 +30,25 @@ static void configureMicI2S() {
         // MASTER means the ESP32 generates the clock signals (BCLK/WS) itself
         // rather than expecting an external device to drive them.
         .mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_RX),
-        .sample_rate = SAMPLE_RATE_CAPTURE,
+        .sample_rate = MIC_I2S_RATE,
         // The mic outputs 32-bit frames even though only 24 bits are
         // meaningful — see MIC_GAIN_SHIFT above for how we account for that.
         .bits_per_sample = I2S_BITS_PER_SAMPLE_32BIT,
-        // INMP441 breakouts are typically wired to output on the left channel
-        // only (tied via their L/R pin); we only need one channel for mono
-        // speech capture anyway.
-#if MIC_USE_RIGHT_CHANNEL
-        // Debug: for a mic whose L/R pin is on 3.3V (or floating) instead of GND.
-        .channel_format = I2S_CHANNEL_FMT_ONLY_RIGHT,
-#else
-        .channel_format = I2S_CHANNEL_FMT_ONLY_LEFT,
-#endif
+        // Stereo, not ONLY_LEFT. The legacy driver's mono modes have two
+        // known uncertainties on the original ESP32: whether they still clock
+        // the 64 bit-clocks per frame the INMP441 requires, and which physical
+        // slot "LEFT" actually maps to (it has changed between ESP-IDF
+        // versions). Reading both slots sidesteps both: the INMP441 drives
+        // SD only during its own slot (chosen by its L/R pin) and tri-states
+        // it during the other, and the pulldown set in configureMicI2S() makes
+        // that idle slot read as exactly 0 -- so summing the two slots yields
+        // the mic's signal whichever way L/R is strapped.
+        .channel_format = I2S_CHANNEL_FMT_RIGHT_LEFT,
         .communication_format = I2S_COMM_FORMAT_STAND_I2S,
         .intr_alloc_flags = ESP_INTR_FLAG_LEVEL1,
         // DMA (Direct Memory Access) buffers let the I2S hardware fill memory
         // in the background without the CPU babysitting every sample.
-        // 4 buffers x 256 samples is a modest, commonly-used starting point —
-        // more buffers/longer buffers trade a bit of latency for more
-        // tolerance against briefly-busy code elsewhere in loop().
+        // 4 buffers x 256 frames = 64ms at 16 kHz, same headroom as before.
         .dma_buf_count = 4,
         .dma_buf_len = 256,
         .use_apll = false,          // the internal audio PLL clock isn't needed at these modest rates
@@ -59,8 +61,15 @@ static void configureMicI2S() {
         .data_out_num = I2S_PIN_NO_CHANGE, // this peripheral never transmits
         .data_in_num = PIN_MIC_DATA
     };
-    i2s_driver_install(I2S_NUM_0, &cfg, 0, NULL);
-    i2s_set_pin(I2S_NUM_0, &pinCfg);
+    esp_err_t err = i2s_driver_install(I2S_NUM_0, &cfg, 0, NULL);
+    if (err != ESP_OK) Serial.printf("Mic I2S driver install failed: %d\n", err);
+    err = i2s_set_pin(I2S_NUM_0, &pinCfg);
+    if (err != ESP_OK) Serial.printf("Mic I2S pin setup failed: %d\n", err);
+    // The INMP441 datasheet calls for a pulldown on SD so the line reads 0
+    // while the mic tri-states it (the other slot) -- see channel_format above.
+    // The ESP32's internal pulldown (~45k) is enough for this.
+    gpio_pulldown_en((gpio_num_t)PIN_MIC_DATA);
+    gpio_pullup_dis((gpio_num_t)PIN_MIC_DATA);
 }
 
 // Sets up I2S1 as a transmit-only peripheral driving the amplifier. Starts
@@ -108,49 +117,43 @@ size_t audioReadChunk(uint8_t* buf, size_t chunkBytes) {
     int16_t* out = (int16_t*)buf;
     size_t samplesFilled = 0;
 
-    // Scratch buffer for the raw 32-bit samples coming off the wire, before
-    // they get shifted down to 16-bit. Sized to something small and fixed
-    // (stack-allocated) rather than proportional to chunkBytes, since we loop
-    // over it as many times as needed.
-    int32_t rawBuf[128];
+    // Each output sample consumes MIC_OVERSAMPLE stereo frames, i.e.
+    // 2 * MIC_OVERSAMPLE raw 32-bit words. Small fixed stack buffer, looped
+    // over as many times as needed.
+    constexpr size_t WORDS_PER_OUT = 2 * MIC_OVERSAMPLE;
+    constexpr size_t OUT_PER_READ = 32;
+    int32_t rawBuf[OUT_PER_READ * WORDS_PER_OUT];
     while (samplesFilled < samplesWanted) {
-        size_t samplesThisRead = min(samplesWanted - samplesFilled, (size_t)128);
+        size_t outThisRead = min(samplesWanted - samplesFilled, OUT_PER_READ);
+        size_t bytesWanted = outThisRead * WORDS_PER_OUT * sizeof(int32_t);
         size_t bytesRead = 0;
         // portMAX_DELAY means "block indefinitely until this many bytes are
         // available" — fine here since recording is meant to block anyway.
-        i2s_read(I2S_NUM_0, rawBuf, samplesThisRead * sizeof(int32_t), &bytesRead, portMAX_DELAY);
-        size_t samplesRead = bytesRead / sizeof(int32_t);
-        if (samplesRead == 0) break; // avoid spinning forever on an I2S error
+        // The legacy driver returns whole DMA reads, so bytesRead is always a
+        // multiple of a full stereo frame; any partial tail is dropped below.
+        i2s_read(I2S_NUM_0, rawBuf, bytesWanted, &bytesRead, portMAX_DELAY);
+        size_t outRead = bytesRead / (WORDS_PER_OUT * sizeof(int32_t));
+        if (outRead == 0) break; // avoid spinning forever on an I2S error
 
-        // Downconvert each raw 32-bit mic sample to a 16-bit PCM sample.
-        //
-        // Full-codebase review note: MIC_GAIN_SHIFT=14 is intentionally more
-        // gain than the "exact" 24-bit-to-16-bit mapping (shift=16) would
-        // give, per this file's own comment above -- fine on its own, but a
-        // bare (int16_t) cast on an out-of-range value doesn't clip, it
-        // wraps (two's-complement truncation): a raw sample whose shifted
-        // magnitude exceeds 32767 flips sign/wraps to an unrelated small
-        // value instead of saturating at the top of the range. E.g. a
-        // full-scale 24-bit mic sample (8,388,607) with this shift produces
-        // 131071, which truncates to int16 as -1, not +32767. That's a much
-        // harsher artifact (sudden polarity flips / aliasing) than the
-        // "clipping/distorted" sound the comment above leads you to expect
-        // when tuning MIC_GAIN_SHIFT during Phase 1 bring-up, and the
-        // threshold for it is far lower than "too loud" (~25% of full 24-bit
-        // scale at this shift value) -- ordinary speech volume, not just
-        // shouting. Saturating instead of wrapping doesn't fix the gain
-        // itself (still tune MIC_GAIN_SHIFT by ear as documented above), it
-        // just makes overshooting it sound/behave like the graceful
-        // clipping the comment already promises, instead of a much more
-        // confusing artifact that could easily be mistaken for a wiring
-        // problem during bring-up.
-        for (size_t i = 0; i < samplesRead; i++) {
-            int32_t shifted = rawBuf[i] >> MIC_GAIN_SHIFT;
+        for (size_t i = 0; i < outRead; i++) {
+            // Sum both slots (the idle one reads 0 -- see configureMicI2S())
+            // across MIC_OVERSAMPLE consecutive frames, then average the frames:
+            // a simple 2:1 decimation with a box low-pass. Each word is shifted
+            // first so the sum can't overflow 32 bits.
+            int32_t acc = 0;
+            for (size_t w = 0; w < WORDS_PER_OUT; w++) {
+                acc += rawBuf[i * WORDS_PER_OUT + w] >> MIC_GAIN_SHIFT;
+            }
+            int32_t shifted = acc / (int32_t)MIC_OVERSAMPLE;
+            // Saturate rather than letting the int16 cast wrap: an out-of-range
+            // value would otherwise flip sign (e.g. 131071 -> -1), which sounds
+            // far harsher than ordinary clipping and is easy to mistake for a
+            // wiring fault when tuning MIC_GAIN_SHIFT.
             if (shifted > INT16_MAX) shifted = INT16_MAX;
             else if (shifted < INT16_MIN) shifted = INT16_MIN;
             out[samplesFilled + i] = (int16_t)shifted;
         }
-        samplesFilled += samplesRead;
+        samplesFilled += outRead;
     }
 
     return samplesFilled * sizeof(int16_t);
